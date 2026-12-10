@@ -75,7 +75,7 @@ jobs:
       - name: Upload shared artifact
         uses: actions/upload-artifact@v4
         with:
-          name: ffmpeg-exe-win64-${{ env.LICENSE_FLAVOR }}-shared-${{ env.FFMPEG_VERSION }}
+          name: ffmpeg-win64-${{ env.LICENSE_FLAVOR }}-shared-${{ env.FFMPEG_VERSION }}
           path: ${{ runner.temp }}\ffmpeg-runtime-build\artifacts\ffmpeg-exe-win64-${{ env.LICENSE_FLAVOR }}-shared-${{ env.FFMPEG_VERSION }}.zip
           if-no-files-found: error
           retention-days: 14
@@ -152,7 +152,7 @@ jobs:
       - name: Upload shared artifact
         uses: actions/upload-artifact@v4
         with:
-          name: ffmpeg-exe-win-arm64-${{ env.LICENSE_FLAVOR }}-shared-${{ env.FFMPEG_VERSION }}
+          name: ffmpeg-win-arm64-${{ env.LICENSE_FLAVOR }}-shared-${{ env.FFMPEG_VERSION }}
           path: ${{ runner.temp }}\ffmpeg-runtime-build\artifacts\ffmpeg-exe-win-arm64-${{ env.LICENSE_FLAVOR }}-shared-${{ env.FFMPEG_VERSION }}.zip
           if-no-files-found: error
           retention-days: 14
