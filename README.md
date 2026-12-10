@@ -4,13 +4,8 @@ GitHub Actions workflows for building FFmpeg shared-library runtimes and static 
 
 ## Outputs
 
-- `macos-15`: osx-arm64 `.dylib`
-- `macos-15-intel`: osx-x64 `.dylib`
 - `windows-latest`: win64 `.dll`
 - `windows-11-arm`: win-arm64 `.dll` (MSYS2 CLANGARM64/LLVM)
-- `ubuntu-24.04`: linux-x64 `.so` (glibc 2.39 baseline)
-- `ubuntu-24.04-arm`: linux-arm64 `.so` (glibc 2.39 baseline)
-- Alpine 3.22.2 x64/arm64: `linux-musl-x64` and `linux-musl-arm64` shared runtimes plus static development SDKs
 
 Each runtime contains seven FFmpeg shared libraries. libass is linked statically into libavfilter, which also exports its public API; no separate libass runtime file is needed.
 
@@ -184,47 +179,6 @@ includes its separately compiled assembly objects in the installed archive.
 subtitle exports to upstream's `libass.sym` public API list. Font and shaping
 implementation symbols remain internal. The runtime manifest records versions.
 
-## Static development packages
-
-Each workflow verifies and uploads two ZIPs as separate GitHub Actions
-artifacts. The `-shared-` ZIP is the seven-library runtime. The `-static-` ZIP
-contains the seven FFmpeg archives, their third-party static dependencies,
-public FFmpeg/libass/disc headers, a build manifest and a relocatable
-`ffmpeg-static` pkg-config module.
-
-Use GCC on the existing glibc Linux packages (x64 or arm64), Clang on macOS
-(arm64 or Intel), or the matching MSYS2 toolchain on Windows (`MINGW64` GCC for
-win64, `CLANGARM64` LLVM/Clang for win-arm64). The `linux-musl-x64` and
-`linux-musl-arm64` packages below use Alpine's matching musl GCC toolchain.
-For example, from an extracted static package directory:
-
-```sh
-export PKG_CONFIG_LIBDIR=lib/pkgconfig
-export PKG_CONFIG_PATH=
-cc player.c $(pkg-config --static --cflags --libs ffmpeg-static) -o player
-```
-
-On Windows, use `gcc`/`clang` and `pkgconf` for this command, matching the
-target's toolchain. On macOS, use `clang` and target macOS 14.0 or later. The
-static package still uses platform system libraries and frameworks.
-
-Linux and macOS build both library types from a single FFmpeg configuration.
-Windows builds FFmpeg twice with shared and static configurations and reuses
-the same third-party archives. Each ZIP is extracted into its own directory
-for verification before its upload. Linux CI checks the shared libraries and
-the statically linked verifier for required glibc symbol versions above 2.39.
-
-### Linux musl static SDKs
-
-The [musl workflow](./.github/workflows/build-ffmpeg-musl.yml) builds a shared
-runtime and a static SDK on Alpine 3.22.2 for `linux-musl-x64` (x86-64-v2)
-and `linux-musl-arm64` (ARMv8-A with NEON).
-
-The shared runtime requires musl and bundles `libgcc_s.so.1`. For static
-linking, use a musl GCC toolchain matching the target architecture and the
-pkg-config command above. The SDK supplies `-fPIE` and `-static-pie` for a
-fully static executable. Text subtitle rendering requires
-[fonts and Fontconfig configuration](#subtitle-preview-support).
 
 ## Runtime Loading and Diagnostics
 
@@ -243,72 +197,6 @@ errors with the failing library path. Restore the complete matching runtime
 package when these checks fail. Applications may keep ordinary preview available
 when libavfilter loads successfully but lacks subtitle APIs, and report the
 missing support when text subtitle rendering is requested.
-
-## Verification
-
-All workflows compile and run `tools/verify_runtime.c` against the **packaged**
-runtime before uploading it. This checks loading, ABI majors and registration of
-`cavs`, `libdra`, `libdavs2` and `libuavs3d` in the GPL builds, plus AV3A probing
-and parsing without an audio decoder. AV3A MP4, TS and raw-stream round trips
-also check codec configuration, packet boundaries and SHA-256 payload hashes.
-Subtitle checks cover decoder/filter availability, actual mov_text decoding, and
-libass output pixels with system fonts, animation, Unicode wrapping and seeking.
-Encoder checks require the software encoder list, round-trip short synthetic
-video through H.264, HEVC, MPEG-2, VP8/VP9 and AV1, and encode/drain in-memory
-AAC, AC-3, MP2, Opus and FLAC audio. High-bit-depth checks include H.264 10-bit,
-HEVC 10/12-bit and VP9/AV1 10-bit. H.264 and MPEG-2 also round-trip synthetic
-1920x1080 interlaced video at 25 frames/50 fields per second with both top- and
-bottom-field-first order, checking that decoded frames retain their scan type and field order.
-No external samples or audio output device are needed.
-
-The Windows builds first check static C++/pthread linkage with both toolchain
-drivers using `tools/verify_windows_linkage.cpp`, including a thread and an
-exception. The win-arm64 job additionally runs `tools/probe_windows_toolchain.sh`
-before the full build to confirm the compiler target, the produced PE machine
-type (ARM64) and native execution, and rejects any NEON assembly that touches
-the platform-reserved `x18`/`w18` registers.
-The complete static library group is passed as one linker argument so FFmpeg
-9's C++ driver selection cannot reorder the runtime libraries. Windows pkg-config
-link flags explicitly select the static winpthread archive, preventing encoder
-dependencies from mixing pthread DLL import libraries with the static runtime.
-Compiler-supplied C++/GCC runtime entries from pkg-config are filtered out; the
-explicit static C++ group and compiler driver provide those libraries instead.
-An explicit `-lgcc_s` would otherwise bypass `-static-libgcc` and add a DLL import.
-The linkage probe runs again with the encoder dependency flags before FFmpeg
-compilation. Packaged DLLs must still pass the final dependency check.
-
-The verifier also accepts a local sample. It decodes a bounded window, checks
-packet position metadata and key-packet provenance, then seeks, flushes and
-decodes another window with position export disabled. For example, after a
-macOS build:
-
-```sh
-ROOT=/absolute/path/to/work-root
-clang -O2 -Wall -Wextra -I"$ROOT/install/include" \
-  -I"$ROOT/subtitle-install/include" tools/verify_runtime.c \
-  "$ROOT/package/libavformat.63.dylib" \
-  "$ROOT/package/libavcodec.63.dylib" \
-  "$ROOT/package/libavutil.61.dylib" \
-  "$ROOT/package/libavdevice.63.dylib" \
-  "$ROOT/package/libavfilter.12.dylib" \
-  "$ROOT/package/libswscale.10.dylib" \
-  "$ROOT/package/libswresample.7.dylib" \
-  -o "$ROOT/package/verify_runtime"
-"$ROOT/package/verify_runtime" /path/to/AVS2.ts
-"$ROOT/package/verify_runtime" /path/to/DRA.ts dra
-"$ROOT/package/verify_runtime" /path/to/raw.cavs cavsvideo
-```
-
-Use `av3a` to verify an AV3A sample through MP4, TS and raw-stream remuxing
-without decoding (for example, `"$ROOT/package/verify_runtime" /path/to/sample.mp4 av3a`).
-MKV AV3A mapping is not included.
-
-Use `audio` to select the best audio track, `dra` to explicitly select a DRA
-track, or `cavsvideo` to force the raw CAVS demuxer. An optional fourth argument
-sets the frame limit (1–10000); limits above 64 replay TS input from byte zero
-after draining, which also supports short inputs containing a single keyframe.
-Sample files are not bundled
-with the repository or uploaded by the workflows.
 
 ## Third-Party Libraries
 
@@ -332,17 +220,13 @@ with the repository or uploaded by the workflows.
 
 ## Workflows
 
-- [`.github/workflows/build-ffmpeg-runtime-macos.yml`](./.github/workflows/build-ffmpeg-runtime-macos.yml)
 - [`.github/workflows/build-ffmpeg-runtime-windows.yml`](./.github/workflows/build-ffmpeg-runtime-windows.yml)
-- [`.github/workflows/build-ffmpeg-runtime-linux.yml`](./.github/workflows/build-ffmpeg-runtime-linux.yml)
-- [`.github/workflows/build-ffmpeg-musl.yml`](./.github/workflows/build-ffmpeg-musl.yml)
 
 ## Disc image input
 
 GPL builds statically embed libbluray 1.5.0, libudfread 1.2.0, libdvdread 7.1.1, libdvdnav 7.0.0 and libdvdcss 1.6.0 into `avformat`. Shared runtime packages require no separate disc DLLs, dylibs or SOs. LGPL builds include only libbluray and libudfread, and do not enable DVD input.
 
-`tools/build_disc_runtime.sh` downloads pinned, SHA-256 checked sources and builds PIC static archives with Meson. `tools/embed_discs.sh` adds the archive objects and the required public exports to avformat. The GUI can resolve its libbluray/libdvdread calls from avformat, just as libass APIs are exposed by avfilter. DVD CSS support is linked directly through libdvdcss rather than relying on a system plugin. No libaacs or libbdplus is bundled; protected Blu-ray input remains unsupported. BD-J, menus, font rendering and XML metadata dependencies are disabled.
-
-The six GPL CI jobs compile `verify_discs.h` through `verify_runtime.c` against the packaged libraries, checking all APIs used by the GUI, DVD input and VOB/PGS subtitle decoders. Existing platform dependency checks reject unexpected dynamic dependencies.
+`tools/build_disc_runtime.sh` downloads pinned, SHA-256 checked sources and builds PIC static archives with Meson. 
+`tools/embed_discs.sh` adds the archive objects and the required public exports to avformat. The GUI can resolve its libbluray/libdvdread calls from avformat, just as libass APIs are exposed by avfilter. DVD CSS support is linked directly through libdvdcss rather than relying on a system plugin. No libaacs or libbdplus is bundled; protected Blu-ray input remains unsupported. BD-J, menus, font rendering and XML metadata dependencies are disabled.
 
 Static linking does not remove upstream licensing requirements. libbluray/libudfread use LGPL-2.1-or-later; libdvdread/libdvdnav/libdvdcss use GPL-2.0-or-later. Versions and build sources above form part of the runtime source distribution.
