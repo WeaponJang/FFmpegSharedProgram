@@ -1,0 +1,158 @@
+name: FFmpeg Runtime Windows win64/win-arm64 (9.0.2 GPL)
+
+on:
+  workflow_dispatch:
+
+env:
+  FFMPEG_VERSION: "9.0.2"
+  LICENSE_FLAVOR: "gpl"
+  WORK_ROOT_DIR: ffmpeg-runtime-build
+
+jobs:
+  build-win64-runtime:
+    name: Build FFmpeg Runtime [win64]
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Point pacman at the canonical MSYS2 repo
+        run: |
+          # mirror.msys2.org 重定向器可能长时间无响应（曾使 pacman 数据库同步挂起）。
+          # runner 镜像预装 MSYS2 于 C:\msys64；在 setup-msys2 复用它之前，
+          # 将 mirrorlist 改指源站 repo.msys2.org（路径结构与重定向器一致）。
+          $dir = 'C:\msys64\etc\pacman.d'
+          if (-not (Test-Path $dir)) { Write-Error "MSYS2 not found at $dir"; exit 1 }
+          Get-ChildItem "$dir\mirrorlist*" | ForEach-Object {
+            (Get-Content $_.FullName) -replace 'https://mirror\.msys2\.org/', 'https://repo.msys2.org/' |
+              Set-Content $_.FullName
+            Write-Host "rewritten $($_.Name)"
+          }
+
+      - name: Setup MSYS2
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          release: false
+          update: true
+          install: >-
+            diffutils git make patch unzip zip
+            mingw-w64-x86_64-binutils
+            mingw-w64-x86_64-cmake
+            mingw-w64-x86_64-gcc
+            mingw-w64-x86_64-nasm
+            mingw-w64-x86_64-meson
+            mingw-w64-x86_64-ninja
+            mingw-w64-x86_64-pkgconf
+
+      - name: Build runtime
+        id: build
+        shell: msys2 {0}
+        run: |
+          chmod +x tools/build_ffmpeg_runtime_windows.sh
+          WORK_ROOT_UNIX="$(cygpath -u "$RUNNER_TEMP/$WORK_ROOT_DIR")"
+          tools/build_ffmpeg_runtime_windows.sh \
+            "$FFMPEG_VERSION" \
+            "$LICENSE_FLAVOR" \
+            "$WORK_ROOT_UNIX"
+
+      - name: Verify shared ZIP
+        shell: msys2 {0}
+        run: |
+          ROOT="$(cygpath -u "$RUNNER_TEMP/$WORK_ROOT_DIR")"
+          set -euo pipefail
+          PACKAGE="$(mktemp -d "$ROOT/shared-verify.XXXXXX")"
+          unzip -q "$ROOT/artifacts/ffmpeg-exe-win64-$LICENSE_FLAVOR-shared-$FFMPEG_VERSION.zip" -d "$PACKAGE"
+          # 确认主程序与 FFmpeg 共享库齐全（DLL 数量由构建脚本断言保证）。
+          test -f "$PACKAGE/ffmpeg.exe"
+          test -f "$PACKAGE/ffprobe.exe"
+          test -f "$PACKAGE/manifest.txt"
+          dll_count="$(find "$PACKAGE" -maxdepth 1 -name '*.dll' | wc -l)"
+          if [[ "$dll_count" -lt 7 ]]; then
+            echo "Expected at least 7 FFmpeg DLLs, found $dll_count" >&2
+            exit 1
+          fi
+
+      - name: Upload shared artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ffmpeg-exe-win64-${{ env.LICENSE_FLAVOR }}-shared-${{ env.FFMPEG_VERSION }}
+          path: ${{ runner.temp }}\ffmpeg-runtime-build\artifacts\ffmpeg-exe-win64-${{ env.LICENSE_FLAVOR }}-shared-${{ env.FFMPEG_VERSION }}.zip
+          if-no-files-found: error
+          retention-days: 14
+
+  build-win-arm64-runtime:
+    name: Build FFmpeg Runtime [win-arm64]
+    runs-on: windows-11-arm
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Point pacman at the canonical MSYS2 repo
+        run: |
+          # 与 win64 job 相同：改写预装 MSYS2 的 mirrorlist，绕过不稳定的重定向器。
+          $dir = 'C:\msys64\etc\pacman.d'
+          if (-not (Test-Path $dir)) { Write-Error "MSYS2 not found at $dir"; exit 1 }
+          Get-ChildItem "$dir\mirrorlist*" | ForEach-Object {
+            (Get-Content $_.FullName) -replace 'https://mirror\.msys2\.org/', 'https://repo.msys2.org/' |
+              Set-Content $_.FullName
+            Write-Host "rewritten $($_.Name)"
+          }
+
+      - name: Setup MSYS2 CLANGARM64
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: CLANGARM64
+          release: false
+          update: true
+          install: >-
+            diffutils git make patch unzip zip
+            mingw-w64-clang-aarch64-clang
+            mingw-w64-clang-aarch64-libc++
+            mingw-w64-clang-aarch64-cmake
+            mingw-w64-clang-aarch64-meson
+            mingw-w64-clang-aarch64-ninja
+            mingw-w64-clang-aarch64-pkgconf
+
+      - name: Build runtime
+        id: build
+        shell: msys2 {0}
+        run: |
+          chmod +x tools/build_ffmpeg_runtime_windows.sh
+          WORK_ROOT_UNIX="$(cygpath -u "$RUNNER_TEMP/$WORK_ROOT_DIR")"
+          tools/build_ffmpeg_runtime_windows.sh \
+            "$FFMPEG_VERSION" \
+            "$LICENSE_FLAVOR" \
+            "$WORK_ROOT_UNIX" \
+            win-arm64
+
+      - name: Verify shared ZIP
+        shell: msys2 {0}
+        run: |
+          ROOT="$(cygpath -u "$RUNNER_TEMP/$WORK_ROOT_DIR")"
+          set -euo pipefail
+          PACKAGE="$(mktemp -d "$ROOT/shared-verify.XXXXXX")"
+          unzip -q "$ROOT/artifacts/ffmpeg-exe-win-arm64-$LICENSE_FLAVOR-shared-$FFMPEG_VERSION.zip" -d "$PACKAGE"
+          test -f "$PACKAGE/ffmpeg.exe"
+          test -f "$PACKAGE/ffprobe.exe"
+          test -f "$PACKAGE/manifest.txt"
+          dll_count="$(find "$PACKAGE" -maxdepth 1 -name '*.dll' | wc -l)"
+          if [[ "$dll_count" -lt 7 ]]; then
+            echo "Expected at least 7 FFmpeg DLLs, found $dll_count" >&2
+            exit 1
+          fi
+          # 所有 DLL 与 exe 都必须是真正的 ARM64 PE，而非模拟产物。
+          READOBJ="$(clang -print-prog-name=llvm-readobj)"
+          for binary in "$PACKAGE"/*.dll "$PACKAGE"/*.exe; do
+            if ! "$READOBJ" --file-headers "$binary" | grep -qi 'IMAGE_FILE_MACHINE_ARM64'; then
+              echo "Unexpected PE machine type in $binary:" >&2
+              "$READOBJ" --file-headers "$binary" | grep -i machine >&2
+              exit 1
+            fi
+          done
+
+      - name: Upload shared artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ffmpeg-exe-win-arm64-${{ env.LICENSE_FLAVOR }}-shared-${{ env.FFMPEG_VERSION }}
+          path: ${{ runner.temp }}\ffmpeg-runtime-build\artifacts\ffmpeg-exe-win-arm64-${{ env.LICENSE_FLAVOR }}-shared-${{ env.FFMPEG_VERSION }}.zip
+          if-no-files-found: error
+          retention-days: 14
