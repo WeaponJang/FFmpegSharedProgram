@@ -12,7 +12,6 @@ jobs:
   build-win64-runtime:
     name: Build FFmpeg Runtime [win64]
     runs-on: windows-latest
-
     steps:
       - uses: actions/checkout@v4
 
@@ -36,12 +35,7 @@ jobs:
           release: false
           update: true
           install: >-
-            diffutils
-            git
-            make
-            patch
-            unzip
-            zip
+            diffutils git make patch unzip zip
             mingw-w64-x86_64-binutils
             mingw-w64-x86_64-cmake
             mingw-w64-x86_64-gcc
@@ -50,7 +44,7 @@ jobs:
             mingw-w64-x86_64-ninja
             mingw-w64-x86_64-pkgconf
 
-      - name: Build runtimes
+      - name: Build runtime
         id: build
         shell: msys2 {0}
         run: |
@@ -67,8 +61,15 @@ jobs:
           ROOT="$(cygpath -u "$RUNNER_TEMP/$WORK_ROOT_DIR")"
           set -euo pipefail
           PACKAGE="$(mktemp -d "$ROOT/shared-verify.XXXXXX")"
-          unzip -q "$ROOT/artifacts/ffmpeg-runtime-win64-$LICENSE_FLAVOR-shared-$FFMPEG_VERSION.zip" -d "$PACKAGE"
-          gcc -O2 -Wall -Wextra -I"$ROOT/install/include" -I"$ROOT/subtitle-install/include" -I"$ROOT/disc-install/include" tools/verify_runtime.c \
+          unzip -q "$ROOT/artifacts/ffmpeg-exe-win64-$LICENSE_FLAVOR-shared-$FFMPEG_VERSION.zip" -d "$PACKAGE"
+          # 最新包含 ffmpeg.exe/ffprobe.exe 与 7 个 FFmpeg DLL，确认主程序存在。
+          test -f "$PACKAGE/ffmpeg.exe"
+          test -f "$PACKAGE/ffprobe.exe"
+          gcc -O2 -Wall -Wextra \
+            -I"$ROOT/install/include" \
+            -I"$ROOT/subtitle-install/include" \
+            -I"$ROOT/disc-install/include" \
+            tools/verify_runtime.c \
             -L"$ROOT/install/lib" -lavformat -lavcodec -lavutil \
             -lavdevice -lavfilter -lswscale -lswresample \
             -o "$PACKAGE/verify_runtime.exe"
@@ -77,32 +78,14 @@ jobs:
       - name: Upload shared artifact
         uses: actions/upload-artifact@v4
         with:
-          name: ffmpeg-runtime-win64-${{ env.LICENSE_FLAVOR }}-shared-${{ env.FFMPEG_VERSION }}
-          path: ${{ runner.temp }}\ffmpeg-runtime-build\artifacts\ffmpeg-runtime-win64-${{ env.LICENSE_FLAVOR }}-shared-${{ env.FFMPEG_VERSION }}.zip
-          if-no-files-found: error
-          retention-days: 14
-
-      - name: Verify static ZIP
-        id: verify-static
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        shell: msys2 {0}
-        run: |
-          ROOT="$(cygpath -u "$RUNNER_TEMP/$WORK_ROOT_DIR")"
-          bash tools/verify_ffmpeg_static.sh windows "$ROOT/artifacts/ffmpeg-runtime-win64-$LICENSE_FLAVOR-static-$FFMPEG_VERSION.zip"
-
-      - name: Upload static artifact
-        if: ${{ !cancelled() && steps.verify-static.outcome == 'success' }}
-        uses: actions/upload-artifact@v4
-        with:
-          name: ffmpeg-runtime-win64-${{ env.LICENSE_FLAVOR }}-static-${{ env.FFMPEG_VERSION }}
-          path: ${{ runner.temp }}\ffmpeg-runtime-build\artifacts\ffmpeg-runtime-win64-${{ env.LICENSE_FLAVOR }}-static-${{ env.FFMPEG_VERSION }}.zip
+          name: ffmpeg-exe-win64-${{ env.LICENSE_FLAVOR }}-shared-${{ env.FFMPEG_VERSION }}
+          path: ${{ runner.temp }}\ffmpeg-runtime-build\artifacts\ffmpeg-exe-win64-${{ env.LICENSE_FLAVOR }}-shared-${{ env.FFMPEG_VERSION }}.zip
           if-no-files-found: error
           retention-days: 14
 
   build-win-arm64-runtime:
     name: Build FFmpeg Runtime [win-arm64]
     runs-on: windows-11-arm
-
     steps:
       - uses: actions/checkout@v4
 
@@ -124,12 +107,7 @@ jobs:
           release: false
           update: true
           install: >-
-            diffutils
-            git
-            make
-            patch
-            unzip
-            zip
+            diffutils git make patch unzip zip
             mingw-w64-clang-aarch64-clang
             mingw-w64-clang-aarch64-libc++
             mingw-w64-clang-aarch64-cmake
@@ -137,15 +115,7 @@ jobs:
             mingw-w64-clang-aarch64-ninja
             mingw-w64-clang-aarch64-pkgconf
 
-      - name: Probe native ARM64 toolchain
-        shell: msys2 {0}
-        run: |
-          set -euo pipefail
-          chmod +x tools/probe_windows_toolchain.sh
-          # MSYS2 的 bash 可能运行在模拟层；以编译器 target 与 PE 机器类型判定架构。
-          tools/probe_windows_toolchain.sh clang clang++ aarch64-w64- ARM64
-
-      - name: Build runtimes
+      - name: Build runtime
         id: build
         shell: msys2 {0}
         run: |
@@ -163,16 +133,22 @@ jobs:
           ROOT="$(cygpath -u "$RUNNER_TEMP/$WORK_ROOT_DIR")"
           set -euo pipefail
           PACKAGE="$(mktemp -d "$ROOT/shared-verify.XXXXXX")"
-          unzip -q "$ROOT/artifacts/ffmpeg-runtime-win-arm64-$LICENSE_FLAVOR-shared-$FFMPEG_VERSION.zip" -d "$PACKAGE"
+          unzip -q "$ROOT/artifacts/ffmpeg-exe-win-arm64-$LICENSE_FLAVOR-shared-$FFMPEG_VERSION.zip" -d "$PACKAGE"
+          test -f "$PACKAGE/ffmpeg.exe"
+          test -f "$PACKAGE/ffprobe.exe"
           READOBJ="$(clang -print-prog-name=llvm-readobj)"
-          for dll in "$PACKAGE"/*.dll; do
-            if ! "$READOBJ" --file-headers "$dll" | grep -qi 'IMAGE_FILE_MACHINE_ARM64'; then
-              echo "Unexpected PE machine type in $dll:" >&2
-              "$READOBJ" --file-headers "$dll" | grep -i machine >&2
+          for binary in "$PACKAGE"/*.dll "$PACKAGE"/*.exe; do
+            if ! "$READOBJ" --file-headers "$binary" | grep -qi 'IMAGE_FILE_MACHINE_ARM64'; then
+              echo "Unexpected PE machine type in $binary:" >&2
+              "$READOBJ" --file-headers "$binary" | grep -i machine >&2
               exit 1
             fi
           done
-          clang -O2 -Wall -Wextra -I"$ROOT/install/include" -I"$ROOT/subtitle-install/include" -I"$ROOT/disc-install/include" tools/verify_runtime.c \
+          clang -O2 -Wall -Wextra \
+            -I"$ROOT/install/include" \
+            -I"$ROOT/subtitle-install/include" \
+            -I"$ROOT/disc-install/include" \
+            tools/verify_runtime.c \
             -L"$ROOT/install/lib" -lavformat -lavcodec -lavutil \
             -lavdevice -lavfilter -lswscale -lswresample \
             -o "$PACKAGE/verify_runtime.exe"
@@ -181,24 +157,7 @@ jobs:
       - name: Upload shared artifact
         uses: actions/upload-artifact@v4
         with:
-          name: ffmpeg-runtime-win-arm64-${{ env.LICENSE_FLAVOR }}-shared-${{ env.FFMPEG_VERSION }}
-          path: ${{ runner.temp }}\ffmpeg-runtime-build\artifacts\ffmpeg-runtime-win-arm64-${{ env.LICENSE_FLAVOR }}-shared-${{ env.FFMPEG_VERSION }}.zip
-          if-no-files-found: error
-          retention-days: 14
-
-      - name: Verify static ZIP
-        id: verify-static
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        shell: msys2 {0}
-        run: |
-          ROOT="$(cygpath -u "$RUNNER_TEMP/$WORK_ROOT_DIR")"
-          bash tools/verify_ffmpeg_static.sh windows "$ROOT/artifacts/ffmpeg-runtime-win-arm64-$LICENSE_FLAVOR-static-$FFMPEG_VERSION.zip" win-arm64
-
-      - name: Upload static artifact
-        if: ${{ !cancelled() && steps.verify-static.outcome == 'success' }}
-        uses: actions/upload-artifact@v4
-        with:
-          name: ffmpeg-runtime-win-arm64-${{ env.LICENSE_FLAVOR }}-static-${{ env.FFMPEG_VERSION }}
-          path: ${{ runner.temp }}\ffmpeg-runtime-build\artifacts\ffmpeg-runtime-win-arm64-${{ env.LICENSE_FLAVOR }}-static-${{ env.FFMPEG_VERSION }}.zip
+          name: ffmpeg-exe-win-arm64-${{ env.LICENSE_FLAVOR }}-shared-${{ env.FFMPEG_VERSION }}
+          path: ${{ runner.temp }}\ffmpeg-runtime-build\artifacts\ffmpeg-exe-win-arm64-${{ env.LICENSE_FLAVOR }}-shared-${{ env.FFMPEG_VERSION }}.zip
           if-no-files-found: error
           retention-days: 14
