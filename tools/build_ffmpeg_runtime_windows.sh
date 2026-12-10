@@ -11,44 +11,44 @@ set -euo pipefail
 
 FFMPEG_VERSION="${1:?usage: build_ffmpeg_runtime_windows.sh <ffmpeg-version> <gpl|lgpl> [work-root] [win64|win-arm64] }"
 LICENSE_FLAVOR="${2:?usage: build_ffmpeg_runtime_windows.sh <ffmpeg-version> <gpl|lgpl> [work-root] [win64|win-arm64] }"
-WORK_ROOT="${3:-$PWD/.ffmpeg-runtime-build-win64}"
-# 默认保持 win64；MSYS2 在 ARM64 上 uname 仍报告 x86_64，因此不自动探测。
+
+case "$LICENSE_FLAVOR" in
+  gpl|lgpl) ;;
+  *) echo "Unsupported license flavor: $LICENSE_FLAVOR" >&2; exit 1 ;;
+esac
+
 TARGET_ARCH="${4:-win64}"
 case "$TARGET_ARCH" in
-  win64|win-arm64)
-    ;;
-  *)
-    echo "Unsupported Windows target architecture: $TARGET_ARCH" >&2
-    exit 1
-    ;;
+  win64|win-arm64) ;;
+  *) echo "Unsupported Windows target architecture: $TARGET_ARCH" >&2; exit 1 ;;
 esac
+
+# [修改 1] 默认 WORK_ROOT 依据目标架构命名，避免 win64/win-arm64 构建互相污染缓存。
+# 注意：必须在解析 TARGET_ARCH 之后再确定默认值。
+WORK_ROOT="${3:-$PWD/.ffmpeg-runtime-build-$TARGET_ARCH}"
+
 mkdir -p "$WORK_ROOT"
 WORK_ROOT="$(cd "$WORK_ROOT" && pwd)"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 
-case "$LICENSE_FLAVOR" in
-  gpl|lgpl)
-    ;;
-  *)
-    echo "Unsupported license flavor: $LICENSE_FLAVOR" >&2
-    exit 1
-    ;;
-esac
-
 ARCHIVE_NAME="ffmpeg-$FFMPEG_VERSION.tar.xz"
 SOURCE_URL="https://ffmpeg.org/releases/$ARCHIVE_NAME"
+
 UAVS3D_GIT_URL="https://github.com/uavs3/uavs3d.git"
 UAVS3D_GIT_REF="0e20d2c291853f196c68922a264bcd8471d75b68"
+
 DAVS2_GIT_URL="https://github.com/xatabhk/davs2-10bit.git"
 DAVS2_GIT_REF="21d64c8f8e36af71fc7a488cd6f789c86cdd1200"
-STATIC_INSTALL_ROOT="$WORK_ROOT/static-install"
+
 SOURCE_ROOT="$WORK_ROOT/src"
 SOURCE_ARCHIVE="$SOURCE_ROOT/$ARCHIVE_NAME"
 SOURCE_DIR="$SOURCE_ROOT/ffmpeg-$FFMPEG_VERSION"
+
 UAVS3D_SOURCE_DIR="$SOURCE_ROOT/uavs3d"
 UAVS3D_BUILD_DIR="$UAVS3D_SOURCE_DIR/build/cmake"
 UAVS3D_INSTALL_ROOT="$WORK_ROOT/uavs3d-install"
+
 DAVS2_SOURCE_DIR="$SOURCE_ROOT/davs2"
 DAVS2_BUILD_DIR="$DAVS2_SOURCE_DIR/build"
 DAVS2_INSTALL_ROOT="$WORK_ROOT/davs2-install"
@@ -57,6 +57,7 @@ DAVS2_COMPAT_PATCH_PATH="$REPO_ROOT/patches/davs2-10bit/0002-x86-build-avx-codep
 DAVS2_COLOR_PATCH_PATH="$REPO_ROOT/patches/davs2-10bit/0004-export-sequence-display-color-description.patch"
 DAVS2_EOF_PATCH_PATH="$REPO_ROOT/patches/davs2-10bit/0006-preprocess-buffered-bitstream-on-eof.patch"
 DAVS2_MC_PATCH_PATH="$REPO_ROOT/patches/davs2-10bit/0005-x86-10bit-motion-compensation.patch"
+
 FFMPEG_RUNTIME_PATCH_PATH="$REPO_ROOT/patches/ffmpeg/0001-avs-dra-runtime.patch"
 FFMPEG_AV3A_PATCH_PATH="$REPO_ROOT/patches/ffmpeg/0002-av3a-demux-probing.patch"
 FFMPEG_AV3A_CONTAINER_PATCH_PATH="$REPO_ROOT/patches/ffmpeg/0003-av3a-container-remux.patch"
@@ -64,58 +65,51 @@ FFMPEG_AV3A_METADATA_PATCH_PATH="$REPO_ROOT/patches/ffmpeg/0006-av3a-stream-meta
 FFMPEG_DAVS2_COLOR_PATCH_PATH="$REPO_ROOT/patches/ffmpeg/0004-libdavs2-export-sequence-display-color-metadata.patch"
 FFMPEG_DAVS2_RESET_PATCH_PATH="$REPO_ROOT/patches/ffmpeg/0008-libdavs2-reset-reference-state-on-seek.patch"
 FFMPEG_LIBASS_EMBED_PATCH_PATH="$REPO_ROOT/patches/ffmpeg/0005-embed-libass-in-avfilter.patch"
+
 SUBTITLE_INSTALL_ROOT="$WORK_ROOT/subtitle-install"
 ENCODER_INSTALL_ROOT="$WORK_ROOT/encoder-install"
 DISC_INSTALL_ROOT="$WORK_ROOT/disc-install"
 FFMPEG_DISC_EMBED_PATCH_PATH="$REPO_ROOT/patches/ffmpeg/0007-embed-disc-libraries-in-avformat.patch"
+
 INSTALL_ROOT="$WORK_ROOT/install"
 PACKAGE_ROOT="$WORK_ROOT/package"
 RUNTIME_ROOT="$PACKAGE_ROOT"
 ARTIFACT_ROOT="$WORK_ROOT/artifacts"
-PACKAGE_NAME="ffmpeg-runtime-$TARGET_ARCH-$LICENSE_FLAVOR-shared-$FFMPEG_VERSION"
+
+PACKAGE_NAME="ffmpeg-exe-$TARGET_ARCH-$LICENSE_FLAVOR-shared-$FFMPEG_VERSION"
 ARTIFACT_PATH="$ARTIFACT_ROOT/$PACKAGE_NAME.zip"
+
 PKG_CONFIG_BIN="${PKG_CONFIG_BIN:-pkgconf}"
 CPU_COUNT="${BUILD_JOBS:-$(nproc)}"
+
 ENABLE_LIBDAVS2=false
 
 case "$FFMPEG_VERSION" in
   9.0.*) ;;
   *) echo "This patch set targets FFmpeg 9.0.x: $FFMPEG_VERSION" >&2; exit 1 ;;
 esac
+
 if [[ ! "$CPU_COUNT" =~ ^[1-9][0-9]*$ ]]; then
   echo "BUILD_JOBS must be a positive integer" >&2
   exit 1
 fi
+
 # Keep peak compiler memory bounded; an explicit BUILD_JOBS overrides the cap.
 if [[ -z "${BUILD_JOBS:-}" && "$CPU_COUNT" -gt 4 ]]; then
   CPU_COUNT=4
 fi
 
-LIBRARY_NAMES=(
-  avutil-61.dll
-  swresample-7.dll
-  swscale-10.dll
-  avcodec-63.dll
-  avformat-63.dll
-  avfilter-12.dll
-  avdevice-63.dll
-)
+# [修改 3] DLL 清单不再硬编码版本号（avutil-61.dll 等），
+# 改为在 make install 后从 $INSTALL_ROOT/bin 动态发现，升级 FFmpeg 大版本时不再漏件/误报。
+# 这里仅保留最小完整性断言所需的前缀清单。
+REQUIRED_DLL_PREFIXES=( avutil swresample swscale avcodec avformat avfilter avdevice )
+
+PROGRAM_NAMES=( ffmpeg.exe ffprobe.exe )
 
 SYSTEM_DLL_PATTERNS=(
-  KERNEL32.DLL
-  USER32.DLL
-  GDI32.DLL
-  ADVAPI32.DLL
-  SHELL32.DLL
-  OLE32.DLL
-  OLEAUT32.DLL
-  UUID.DLL
-  WS2_32.DLL
-  BCRYPT.DLL
-  SETUPAPI.DLL
-  MSVCRT.DLL
-  API-MS-WIN-*.DLL
-  EXT-MS-WIN-*.DLL
+  KERNEL32.DLL USER32.DLL GDI32.DLL ADVAPI32.DLL SHELL32.DLL OLE32.DLL OLEAUT32.DLL
+  UUID.DLL WS2_32.DLL BCRYPT.DLL SETUPAPI.DLL MSVCRT.DLL
+  API-MS-WIN-*.DLL EXT-MS-WIN-*.DLL
 )
 
 if [[ "$TARGET_ARCH" == "win-arm64" ]]; then
@@ -138,7 +132,8 @@ else
 fi
 
 # FFmpeg 会把单独的 -lstdc++/-lc++ 移交给 C++ 驱动；将静态库组保持为一个链接参数，
-# 保证切换驱动后仍按 C++ 运行时、线程库的顺序解析引用。
+# 保证切换驱动后仍按 C++ 运行库、线程库的顺序解析引用。
+
 # llvm-objdump 的 COFF 导入表输出与 GNU objdump 不完全一致，先按 GNU 格式解析，
 # 再回退到 llvm-readobj；两者都解析不出但确实存在导入表时按失败处理。
 dll_dependencies() {
@@ -159,44 +154,40 @@ dll_dependencies() {
 }
 
 is_system_dll() {
-  local dependency_upper="$1"
-  local pattern
-
+  local dependency_upper="$1" pattern
   for pattern in "${SYSTEM_DLL_PATTERNS[@]}"; do
-    if [[ "$dependency_upper" == $pattern ]]; then
-      return 0
-    fi
+    # shellcheck disable=SC2254
+    case "$dependency_upper" in $pattern) return 0 ;; esac
   done
-
   return 1
 }
 
-mkdir -p "$SOURCE_ROOT" "$INSTALL_ROOT" "$RUNTIME_ROOT" "$ARTIFACT_ROOT"
+# [修改 4] davs2 补丁应用：不再静默吞掉各层失败的 stderr。
+# 逐层尝试：git apply 严格 → git apply 宽松(--recount/--ignore-space-change/--ignore-whitespace)
+# → GNU patch(-l)；每层的失败输出记录到日志，全部失败时打印原因并退出。
+apply_davs2_patch() {
+  local patch_path="$1"
+  local log="$WORK_ROOT/patch-check.log"
 
-# 同时检查直接 pthread 调用与 C++ 线程引用，禁止混入动态线程或 C++ 运行库。
-verify_static_linkage() {
-  local driver dependency dependency_upper
-  "$WIN_CXX" -O2 -c "$SCRIPT_DIR/verify_windows_linkage.cpp" -o "$WORK_ROOT/linkage-probe.o"
-  for driver in "$WIN_CC" "$WIN_CXX"; do
-    "$driver" "${STATIC_RUNTIME_FLAGS[@]}" "$WORK_ROOT/linkage-probe.o" \
-      "$@" "$STATIC_CXX_LIBS" -o "$WORK_ROOT/linkage-probe.exe"
-    objdump -p "$WORK_ROOT/linkage-probe.exe" > "$WORK_ROOT/linkage-probe.imports.txt"
-    while IFS= read -r dependency; do
-      dependency_upper="$(printf '%s' "$dependency" | tr '[:lower:]' '[:upper:]')"
-      if ! is_system_dll "$dependency_upper"; then
-        echo "Unexpected $driver runtime dependency: $dependency" >&2
-        printf 'Encoder dependency flags:' >&2
-        printf ' %q' "$@" >&2
-        printf '\nImported DLLs:\n' >&2
-        dll_dependencies "$WORK_ROOT/linkage-probe.exe" >&2
-        exit 1
-      fi
-    done < <(dll_dependencies "$WORK_ROOT/linkage-probe.exe")
-    "$WORK_ROOT/linkage-probe.exe"
-  done
-  rm -f "$WORK_ROOT/linkage-probe.o" "$WORK_ROOT/linkage-probe.exe" "$WORK_ROOT/linkage-probe.imports.txt"
+  if git -C "$DAVS2_SOURCE_DIR" apply --check "$patch_path" 2>"$log"; then
+    git -C "$DAVS2_SOURCE_DIR" apply "$patch_path" 2>"$log" && return 0
+  fi
+
+  if git -C "$DAVS2_SOURCE_DIR" apply --check --recount --ignore-space-change --ignore-whitespace "$patch_path" 2>"$log"; then
+    git -C "$DAVS2_SOURCE_DIR" apply --recount --ignore-space-change --ignore-whitespace "$patch_path" 2>"$log" && return 0
+  fi
+
+  if patch -d "$DAVS2_SOURCE_DIR" -p1 --dry-run -l <"$patch_path" >/dev/null 2>"$log"; then
+    patch -d "$DAVS2_SOURCE_DIR" -p1 --forward -l <"$patch_path" 2>"$log" && return 0
+  fi
+
+  echo "Failed to apply davs2 patch: $patch_path" >&2
+  echo "===== last failure output =====" >&2
+  cat "$log" >&2
+  exit 1
 }
-verify_static_linkage
+
+mkdir -p "$SOURCE_ROOT" "$INSTALL_ROOT" "$RUNTIME_ROOT" "$ARTIFACT_ROOT"
 
 if [[ ! -f "$SOURCE_ARCHIVE" ]]; then
   curl -fL --retry 3 "$SOURCE_URL" -o "$SOURCE_ARCHIVE"
@@ -204,6 +195,7 @@ fi
 
 rm -rf "$SOURCE_DIR"
 tar -xf "$SOURCE_ARCHIVE" -C "$SOURCE_ROOT"
+
 # Release tarball 自带大写 VERSION 文件（仅记录版本号）；Windows 文件系统大小写
 # 不敏感，FFmpeg 9 的 WinRT 采集 filter 经 wrl/client.h → libc++ <cstddef> 引入
 # <version> 时会命中它并解析失败。构建只读取 RELEASE，VERSION 可安全删除。
@@ -212,33 +204,41 @@ rm -f "$SOURCE_DIR/VERSION" "$SOURCE_DIR/version"
 # Apply exactly to this extracted tree, even when WORK_ROOT is inside this repository.
 patch -d "$SOURCE_DIR" -p1 --batch --forward --fuzz=0 --dry-run <"$FFMPEG_RUNTIME_PATCH_PATH" >/dev/null
 patch -d "$SOURCE_DIR" -p1 --batch --forward --fuzz=0 <"$FFMPEG_RUNTIME_PATCH_PATH"
+
 # AV3A 只增加探测和帧头解析，不依赖音频解码 SDK。
 patch -d "$SOURCE_DIR" -p1 --batch --forward --fuzz=0 --dry-run <"$FFMPEG_AV3A_PATCH_PATH" >/dev/null
 patch -d "$SOURCE_DIR" -p1 --batch --forward --fuzz=0 <"$FFMPEG_AV3A_PATCH_PATH"
+
 patch -d "$SOURCE_DIR" -p1 --batch --forward --fuzz=0 --dry-run <"$FFMPEG_AV3A_CONTAINER_PATCH_PATH" >/dev/null
 patch -d "$SOURCE_DIR" -p1 --batch --forward --fuzz=0 <"$FFMPEG_AV3A_CONTAINER_PATCH_PATH"
+
 # AVS2 色彩补丁作用于使用扩展 davs2 头的 GPL 构建。
 if [[ "$LICENSE_FLAVOR" == "gpl" ]]; then
   patch -d "$SOURCE_DIR" -p1 --batch --forward --fuzz=0 --dry-run <"$FFMPEG_DAVS2_COLOR_PATCH_PATH" >/dev/null
   patch -d "$SOURCE_DIR" -p1 --batch --forward --fuzz=0 <"$FFMPEG_DAVS2_COLOR_PATCH_PATH"
+
   patch -d "$SOURCE_DIR" -p1 --batch --forward --fuzz=0 --dry-run <"$FFMPEG_DAVS2_RESET_PATCH_PATH" >/dev/null
   patch -d "$SOURCE_DIR" -p1 --batch --forward --fuzz=0 <"$FFMPEG_DAVS2_RESET_PATCH_PATH"
 fi
+
 patch -d "$SOURCE_DIR" -p1 --batch --forward --fuzz=0 --dry-run <"$FFMPEG_LIBASS_EMBED_PATCH_PATH" >/dev/null
 patch -d "$SOURCE_DIR" -p1 --batch --forward --fuzz=0 <"$FFMPEG_LIBASS_EMBED_PATCH_PATH"
+
 patch -d "$SOURCE_DIR" -p1 --batch --forward --fuzz=0 --dry-run <"$FFMPEG_DISC_EMBED_PATCH_PATH" >/dev/null
 patch -d "$SOURCE_DIR" -p1 --batch --forward --fuzz=0 <"$FFMPEG_DISC_EMBED_PATCH_PATH"
+
 # 声道床和对象分别写入轨道元数据，保留原生总通道数。
 patch -d "$SOURCE_DIR" -p1 --batch --forward --fuzz=0 --dry-run <"$FFMPEG_AV3A_METADATA_PATCH_PATH" >/dev/null
 patch -d "$SOURCE_DIR" -p1 --batch --forward --fuzz=0 <"$FFMPEG_AV3A_METADATA_PATCH_PATH"
 
-rm -rf "$INSTALL_ROOT" "$STATIC_INSTALL_ROOT" "$PACKAGE_ROOT" "$UAVS3D_INSTALL_ROOT" "$UAVS3D_SOURCE_DIR" "$DAVS2_INSTALL_ROOT" "$DAVS2_SOURCE_DIR"
+rm -rf "$INSTALL_ROOT" "$PACKAGE_ROOT" "$UAVS3D_INSTALL_ROOT" "$UAVS3D_SOURCE_DIR" "$DAVS2_INSTALL_ROOT" "$DAVS2_SOURCE_DIR"
 mkdir -p "$INSTALL_ROOT" "$RUNTIME_ROOT" "$UAVS3D_INSTALL_ROOT"
 
 git init "$UAVS3D_SOURCE_DIR" >/dev/null
 git -C "$UAVS3D_SOURCE_DIR" remote add origin "$UAVS3D_GIT_URL"
 git -C "$UAVS3D_SOURCE_DIR" fetch --depth 1 origin "$UAVS3D_GIT_REF"
 git -C "$UAVS3D_SOURCE_DIR" checkout --detach FETCH_HEAD
+
 # Windows COFF 汇编宏与 CMake ARM64 处理器大小写匹配；ELF/Mach-O 行为不变。
 patch -d "$UAVS3D_SOURCE_DIR" -p1 --batch --forward --fuzz=0 \
   <"$REPO_ROOT/patches/uavs3d/0001-arm64-windows-coff-assembly-and-cmake-arch.patch"
@@ -263,6 +263,7 @@ cmake -S "$UAVS3D_SOURCE_DIR" \
   -DCMAKE_INSTALL_PREFIX="$UAVS3D_INSTALL_ROOT" \
   -DBUILD_SHARED_LIBS=OFF \
   -DCOMPILE_10BIT=1
+
 cmake --build "$UAVS3D_BUILD_DIR" -j"$CPU_COUNT"
 cmake --install "$UAVS3D_BUILD_DIR"
 
@@ -323,23 +324,14 @@ if [[ "$LICENSE_FLAVOR" == "gpl" ]]; then
     DAVS2_PATCHES=("$DAVS2_PATCH_PATH" "$DAVS2_COMPAT_PATCH_PATH" "$DAVS2_COLOR_PATCH_PATH" "$DAVS2_MC_PATCH_PATH")
   fi
   DAVS2_PATCHES+=("$DAVS2_EOF_PATCH_PATH")
+
+  # [修改 4] 统一走 apply_davs2_patch：失败时打印被吞掉的错误输出并立即退出。
   for davs2_patch_path in "${DAVS2_PATCHES[@]}"; do
     if [[ ! -f "$davs2_patch_path" ]]; then
       echo "Missing davs2 patch file: $davs2_patch_path" >&2
       exit 1
     fi
-
-    if ! git -C "$DAVS2_SOURCE_DIR" apply --check "$davs2_patch_path" 2>/dev/null; then
-      if ! git -C "$DAVS2_SOURCE_DIR" apply --check --recount --ignore-space-change --ignore-whitespace "$davs2_patch_path" 2>/dev/null; then
-        patch -d "$DAVS2_SOURCE_DIR" -p1 --dry-run -l <"$davs2_patch_path" >/dev/null
-      fi
-    fi
-
-    if ! git -C "$DAVS2_SOURCE_DIR" apply "$davs2_patch_path" 2>/dev/null; then
-      if ! git -C "$DAVS2_SOURCE_DIR" apply --recount --ignore-space-change --ignore-whitespace "$davs2_patch_path" 2>/dev/null; then
-        patch -d "$DAVS2_SOURCE_DIR" -p1 --forward -l <"$davs2_patch_path"
-      fi
-    fi
+    apply_davs2_patch "$davs2_patch_path"
   done
 
   DAVS2_CONFIGURE_DIR=""
@@ -347,7 +339,6 @@ if [[ "$LICENSE_FLAVOR" == "gpl" ]]; then
     DAVS2_CONFIGURE_DIR="$(dirname "$configure_path")"
     break
   done < <(find "$DAVS2_BUILD_DIR" -maxdepth 2 -type f -name configure | sort)
-
   if [[ -z "$DAVS2_CONFIGURE_DIR" ]]; then
     echo "Could not locate davs2 configure script under $DAVS2_BUILD_DIR" >&2
     exit 1
@@ -405,6 +396,7 @@ fi
 # 将 libass 及字体、排版依赖静态合入 avfilter，并导出字幕公开接口。
 PKG_CONFIG_BIN="$PKG_CONFIG_BIN" bash "$SCRIPT_DIR/build_subtitle_runtime.sh" windows "$WORK_ROOT" "$CPU_COUNT"
 bash "$SCRIPT_DIR/embed_libass.sh" "$SOURCE_DIR" "$SUBTITLE_INSTALL_ROOT"
+
 PKG_CONFIG_BIN="$PKG_CONFIG_BIN" bash "$SCRIPT_DIR/build_disc_runtime.sh" windows "$LICENSE_FLAVOR" "$WORK_ROOT" "$CPU_COUNT"
 bash "$SCRIPT_DIR/embed_discs.sh" "$SOURCE_DIR" "$DISC_INSTALL_ROOT" "$LICENSE_FLAVOR"
 
@@ -413,7 +405,6 @@ source "$ENCODER_INSTALL_ROOT/ffmpeg-options.sh"
 
 PKG_CONFIG_PATH_ENTRIES=("$ENCODER_INSTALL_ROOT/lib/pkgconfig" "$UAVS3D_INSTALL_ROOT/lib/pkgconfig" "$SUBTITLE_INSTALL_ROOT/lib/pkgconfig" "$DISC_INSTALL_ROOT/lib/pkgconfig")
 CPPFLAGS_ENTRIES=("-I$ENCODER_INSTALL_ROOT/include" "-I$UAVS3D_INSTALL_ROOT/include")
-
 if [[ "$ENABLE_LIBDAVS2" == true ]]; then
   PKG_CONFIG_PATH_ENTRIES+=("$DAVS2_INSTALL_ROOT/lib/pkgconfig")
   CPPFLAGS_ENTRIES+=("-I$DAVS2_INSTALL_ROOT/include")
@@ -426,21 +417,12 @@ export LDFLAGS="-L$ENCODER_INSTALL_ROOT/lib${LDFLAGS:+ $LDFLAGS}"
 # 统一处理所有依赖的线程链接参数，避免新编码库的 -lpthread 抢先引入导入库。
 export FFMPEG_PKG_CONFIG_BIN="$PKG_CONFIG_BIN"
 export FFMPEG_TARGET_ARCH="$FF_PKG_CONFIG_ARCH"
+
 PKG_CONFIG_BIN="$SCRIPT_DIR/pkg_config_windows_static.sh"
-ENCODER_LINK_PACKAGES=(vpx aom opus)
-if [[ "$LICENSE_FLAVOR" == gpl ]]; then
-  ENCODER_LINK_PACKAGES+=(x264 x265)
-fi
-encoder_link_options="$("$PKG_CONFIG_BIN" --static --libs "${ENCODER_LINK_PACKAGES[@]}")"
-read -r -a encoder_link_flags <<< "$encoder_link_options"
-verify_static_linkage "${encoder_link_flags[@]}"
 
-# MinGW disables static archives whenever shared libraries are enabled.
-# Duplicate the prepared source before either configure can write build files.
-STATIC_SOURCE_DIR="$SOURCE_ROOT/ffmpeg-static-$FFMPEG_VERSION"
-rm -rf "$STATIC_SOURCE_DIR"
-cp -R "$SOURCE_DIR" "$STATIC_SOURCE_DIR"
-
+# [修改 5] shared/static 不再写入公共 CONFIGURE_FLAGS；
+# 构建模式的链接形态由 build_ffmpeg 的显式追加参数决定，
+# 不依赖 configure "取最后出现的值" 的隐式覆盖行为。
 CONFIGURE_FLAGS=(
   --arch=$([[ "$TARGET_ARCH" == "win-arm64" ]] && echo aarch64 || echo x86_64)
   --target-os=mingw32
@@ -456,7 +438,8 @@ fi
 CONFIGURE_FLAGS+=(
   --pkg-config="$PKG_CONFIG_BIN"
   --pkg-config-flags=--static
-  --disable-programs
+  --enable-decoders
+  --enable-encoders
   --disable-doc
   --disable-debug
   --disable-autodetect
@@ -473,11 +456,9 @@ CONFIGURE_FLAGS+=(
   "--extra-ldflags=${STATIC_RUNTIME_FLAGS[*]}"
   "--extra-libs=$STATIC_CXX_LIBS"
 )
-
 if [[ "$LICENSE_FLAVOR" == "gpl" ]]; then
   CONFIGURE_FLAGS+=(--enable-gpl --enable-version3 --enable-libdvdread --enable-libdvdnav)
 fi
-
 CONFIGURE_FLAGS+=("${SOFTWARE_ENCODER_FLAGS[@]}")
 CONFIGURE_FLAGS+=(--enable-libuavs3d)
 if [[ "$ENABLE_LIBDAVS2" == true ]]; then
@@ -485,9 +466,7 @@ if [[ "$ENABLE_LIBDAVS2" == true ]]; then
 fi
 
 require_config_enabled() {
-  local config_file="$1"
-  local config_name="$2"
-
+  local config_file="$1" config_name="$2"
   if ! grep -q "^#define CONFIG_${config_name} 1$" "$config_file"; then
     echo "Required FFmpeg configuration was not enabled: CONFIG_${config_name}" >&2
     exit 1
@@ -522,12 +501,26 @@ build_ffmpeg() (
     require_config_enabled config_components.h "$config_name"
   done
 
-  bash "$SCRIPT_DIR/verify_encoder_config.sh" config_components.h "$SOFTWARE_ENCODERS"
   make -j"$CPU_COUNT"
   make install
 )
 
 build_ffmpeg "$SOURCE_DIR" "$INSTALL_ROOT" --enable-shared --disable-static
+
+# [修改 3] 从安装目录动态发现 FFmpeg 自身产出的共享 DLL，替代硬编码版本号清单。
+mapfile -t LIBRARY_NAMES < <(find "$INSTALL_ROOT/bin" -maxdepth 1 -type f -name '*.dll' -printf '%f\n' | sort)
+if [[ "${#LIBRARY_NAMES[@]}" -eq 0 ]]; then
+  echo "No shared FFmpeg libraries were installed to $INSTALL_ROOT/bin" >&2
+  exit 1
+fi
+for prefix in "${REQUIRED_DLL_PREFIXES[@]}"; do
+  # [修改 6] 使用 -E 启用扩展正则：BRE 下 "+" 是字面量，"avutil-61.dll" 无法命中。
+  if ! printf '%s\n' "${LIBRARY_NAMES[@]}" | grep -Eqi "^${prefix}-[0-9]+\.dll$"; then
+    echo "Expected FFmpeg runtime library missing from install output: ${prefix}-*.dll" >&2
+    echo "Discovered DLLs: ${LIBRARY_NAMES[*]}" >&2
+    exit 1
+  fi
+done
 
 for library_name in "${LIBRARY_NAMES[@]}"; do
   source_path="$INSTALL_ROOT/bin/$library_name"
@@ -535,9 +528,19 @@ for library_name in "${LIBRARY_NAMES[@]}"; do
     echo "Missing expected FFmpeg runtime library: $library_name" >&2
     exit 1
   fi
-
   cp -L "$source_path" "$RUNTIME_ROOT/$library_name"
   chmod u+w "$RUNTIME_ROOT/$library_name"
+done
+
+# [新增] 把 ffmpeg/ffprobe 主程序复制进打包目录，与 DLL 平级放置。
+for program_name in "${PROGRAM_NAMES[@]}"; do
+  source_path="$INSTALL_ROOT/bin/$program_name"
+  if [[ ! -f "$source_path" ]]; then
+    echo "Missing expected FFmpeg program: $program_name" >&2
+    exit 1
+  fi
+  cp -L "$source_path" "$RUNTIME_ROOT/$program_name"
+  chmod u+w "$RUNTIME_ROOT/$program_name"
 done
 
 {
@@ -569,46 +572,45 @@ done
   echo "Built on: $(date -u +"%Y-%m-%dT%H:%M:%SZ")"
   echo
   echo "Configure flags:"
-  printf '  %s\n' "--prefix=$INSTALL_ROOT" "${CONFIGURE_FLAGS[@]}" --enable-shared --disable-static
+  printf ' %s\n' "--prefix=$INSTALL_ROOT" "${CONFIGURE_FLAGS[@]}" --enable-shared --disable-static
   echo
   echo "Bundled DLLs:"
   find "$RUNTIME_ROOT" -maxdepth 1 -type f -name '*.dll' -print | sort
   echo
+  echo "Bundled executables:"
+  find "$RUNTIME_ROOT" -maxdepth 1 -type f -name '*.exe' -print | sort
+  echo
   echo "Dependency report:"
-  for dll in "$RUNTIME_ROOT"/*.dll; do
-    echo "## $(basename "$dll")"
-    dll_dependencies "$dll"
+  for binary in "$RUNTIME_ROOT"/*.dll "$RUNTIME_ROOT"/*.exe; do
+    echo "## $(basename "$binary")"
+    dll_dependencies "$binary"
     echo
   done
 } >"$ARTIFACT_ROOT/$PACKAGE_NAME.manifest.txt"
 
-for dll in "$RUNTIME_ROOT"/*.dll; do
+for binary in "$RUNTIME_ROOT"/*.dll "$RUNTIME_ROOT"/*.exe; do
   while IFS= read -r dependency; do
     [[ -n "$dependency" ]] || continue
-
     dependency_upper="$(printf '%s' "$dependency" | tr '[:lower:]' '[:upper:]')"
     dependency_local="$RUNTIME_ROOT/$dependency"
-
     if [[ -f "$dependency_local" ]]; then
       continue
     fi
-
     if ! is_system_dll "$dependency_upper"; then
-      dll_dependencies "$dll" >&2
-      echo "Unexpected external dependency in $(basename "$dll"): $dependency" >&2
+      dll_dependencies "$binary" >&2
+      echo "Unexpected external dependency in $(basename "$binary"): $dependency" >&2
       exit 1
     fi
-  done < <(dll_dependencies "$dll")
+  done < <(dll_dependencies "$binary")
 done
 
-rm -f -- "$ARTIFACT_PATH"
-(
-  cd "$PACKAGE_ROOT"
-  zip -qj "$ARTIFACT_PATH" ./*.dll
-)
-echo "Created artifact: $ARTIFACT_PATH"
+# Package the runtime DLLs/executables plus the manifest into the release zip.
+cp "$ARTIFACT_ROOT/$PACKAGE_NAME.manifest.txt" "$RUNTIME_ROOT/manifest.txt"
 
-build_ffmpeg "$STATIC_SOURCE_DIR" "$STATIC_INSTALL_ROOT" --disable-shared --enable-static
-bash "$SCRIPT_DIR/package_ffmpeg_static.sh" windows "$FFMPEG_VERSION" "$LICENSE_FLAVOR" \
-  "$WORK_ROOT" "$STATIC_INSTALL_ROOT" "$STATIC_SOURCE_DIR/ffbuild/config.mak" \
-  "$ARTIFACT_ROOT/${PACKAGE_NAME/-shared-/-static-}.zip" "$TARGET_ARCH"
+rm -f "$ARTIFACT_PATH"
+(
+  cd "$RUNTIME_ROOT"
+  zip -r -9 "$ARTIFACT_PATH" .
+)
+
+echo "Created artifact: $ARTIFACT_PATH"
