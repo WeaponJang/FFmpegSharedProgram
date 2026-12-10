@@ -1,4 +1,4 @@
-name: FFmpeg Runtime Windows win64/win-arm64 (9.0.2 GPL)
+name: FFmpeg Programs Windows win64/win-arm64 (9.0.2 GPL)
 
 on:
   workflow_dispatch:
@@ -10,7 +10,7 @@ env:
 
 jobs:
   build-win64-runtime:
-    name: Build FFmpeg Runtime [win64]
+    name: Build FFmpeg Programs [win64]
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -81,7 +81,7 @@ jobs:
           retention-days: 14
 
   build-win-arm64-runtime:
-    name: Build FFmpeg Runtime [win-arm64]
+    name: Build FFmpeg Programs [win-arm64]
     runs-on: windows-11-arm
     steps:
       - uses: actions/checkout@v4
