@@ -3,23 +3,15 @@
 GitHub Actions workflows for building FFmpeg shared-library runtimes and static development SDKs, with software encoding, subtitle decoding and libass rendering, `libuavs3d` enabled, and `libdavs2` (from `davs2-10bit`) enabled in GPL builds.
 
 ## Outputs
-
-- `macos-15`: osx-arm64 `.dylib`
-- `macos-15-intel`: osx-x64 `.dylib`
-- `windows-latest`: win64 `.dll`
-- `windows-11-arm`: win-arm64 `.dll` (MSYS2 CLANGARM64/LLVM)
-- `ubuntu-24.04`: linux-x64 `.so` (glibc 2.39 baseline)
-- `ubuntu-24.04-arm`: linux-arm64 `.so` (glibc 2.39 baseline)
-- Alpine 3.22.2 x64/arm64: `linux-musl-x64` and `linux-musl-arm64` shared runtimes plus static development SDKs
+- `windows-latest`: win64 `.dll` and `.exe`
 
 Each runtime contains seven FFmpeg shared libraries. libass is linked statically into libavfilter, which also exports its public API; no separate libass runtime file is needed.
 
-- `libuavs3d` is always built from source as a static dependency and linked into FFmpeg. AArch64 builds use its NEON assembly and dispatch (`patches/uavs3d/0001-arm64-windows-coff-assembly-and-cmake-arch.patch` keeps the shared `function` macro assembling for Windows COFF and lets CMake match the `ARM64` processor value reported on Windows-on-ARM runners; ELF and Mach-O behavior is unchanged).
-- `libdavs2` (`davs2-10bit`) is built from source and linked statically when `license_flavor=gpl`. On AArch64 the NEON primitives come from the intrinsics patches; the upstream hand-written assembly stays disabled (upstream `configure` already forces `asm="no"` on Darwin, and the fork ships no `source/common/aarch64` assembly sources, so Linux/Windows arm64 builds pass `--disable-asm`). On macOS Intel, upstream's Darwin branch disables assembly too, so 10-bit decoding runs on the portable C path there.
+- `libuavs3d` is always built from source as a static dependency and linked into FFmpeg.
+- `libdavs2` (`davs2-10bit`) is built from source and linked statically when `license_flavor=gpl`. 
 - Runtime artifacts do not include separate `libuavs3d`/`libdavs2` dynamic libraries.
-- libass, FreeType, HarfBuzz, FriBidi and libunibreak are linked statically into libavfilter. Linux also statically includes Fontconfig and Expat. These dependencies do not add separate runtime libraries.
-- The macOS runtimes enable VideoToolbox hardware decoding and target macOS 14.0 or later, independently of the runner version; the Intel build applies no NEON patches and no `-mcpu=apple-m1` flags.
-- The Windows runtimes enable D3D11VA and DXVA2 hardware decoding through Windows system APIs without additional runtime DLLs. win64 builds with MSYS2 MinGW64 GCC; win-arm64 builds natively with MSYS2 CLANGARM64 LLVM/Clang (`--arch=aarch64`, LLVM binutils).
+- libass, FreeType, HarfBuzz, FriBidi and libunibreak are linked statically into libavfilter. These dependencies do not add separate runtime libraries.
+- The Windows runtimes enable D3D11VA and DXVA2 hardware decoding through Windows system APIs without additional runtime DLLs. win64 builds with MSYS2 MinGW64 GCC.
 
 The build downloads third-party sources into the workflow temp work root (`$RUNNER_TEMP/ffmpeg-runtime-build` in GitHub Actions) and applies a small set of local patches across both `davs2-10bit` and FFmpeg:
 
@@ -36,18 +28,7 @@ The build downloads third-party sources into the workflow temp work root (`$RUNN
   - adds AVX2 luma and chroma interpolation kernels for 10-bit AVS2 and selects them through the existing runtime CPUID dispatch,
   - preserves the existing scalar motion-compensation fallback for CPUs without AVX2.
 - [`patches/davs2-10bit/0006-preprocess-buffered-bitstream-on-eof.patch`](./patches/davs2-10bit/0006-preprocess-buffered-bitstream-on-eof.patch)
-  - removes AVS2 pseudo start-code bits from the buffered bitstream before EOF decoding, matching the normal packet path and preventing tail-frame corruption when a stream ends without a sequence-end code,
-  - applies to all GPL targets, including Linux musl; explicit seek resets remain separate.
-- `patches/davs2-10bit/aarch64/*.patch`
-  - enables AArch64 NEON detection, pixel operations, motion compensation, deblocking and intra prediction for macOS arm64, Linux arm64 and Windows arm64 builds,
-  - preserves compiler vectorization and targets the Apple M1 baseline rather than the build machine's CPU on macOS; Linux and Windows arm64 builds use the generic NEON settings.
-
-The x86 optimisation patch is applied by the Linux and Windows x86_64 build scripts; macOS builds (arm64 and Intel) do not apply it.
-
-- [`patches/uavs3d/0001-arm64-windows-coff-assembly-and-cmake-arch.patch`](./patches/uavs3d/0001-arm64-windows-coff-assembly-and-cmake-arch.patch)
-  - keeps uavs3d's shared `function` assembly macro ELF-only for its `.type` directive and adds a Windows COFF branch without it, so the ten ARM64 NEON assembly units assemble for PE/COFF with clang while ELF and Mach-O output is unchanged,
-  - makes uavs3d's CMake `CMAKE_SYSTEM_PROCESSOR` check accept the uppercase `ARM64` value reported on Windows-on-ARM, keeping the NEON dispatch on win-arm64 builds instead of silently falling back to the generic C path,
-  - applied by all three platform scripts on the pinned `libuavs3d` revision.
+  - removes AVS2 pseudo start-code bits from the buffered bitstream before EOF decoding, matching the normal packet path and preventing tail-frame corruption when a stream ends without a sequence-end code
 
 Reference pictures follow the upstream DPB lifetime rules. A zero `i_ref_count` only
 means no active worker holds the picture; `b_refered_by_others` can still reserve it
@@ -93,9 +74,6 @@ and generates the FFmpeg options for each platform:
 | Runtime | Decoding | Encoding |
 | --- | --- | --- |
 | Windows x64 | D3D11VA, DXVA2, NVDEC | NVENC, AMF, QSV, Media Foundation |
-| Windows arm64 | D3D11VA, DXVA2 | Media Foundation |
-| Linux x64/arm64 (glibc) | NVDEC, VAAPI | NVENC, VAAPI |
-| macOS | VideoToolbox | VideoToolbox |
 
 Each encoding API covers H.264, HEVC and AV1, except VideoToolbox, which covers
 H.264, HEVC and ProRes. Whether a codec actually works depends on the GPU and its
@@ -104,15 +82,8 @@ with a time limit, because a faulty driver can stop responding.
 
 - Drivers and system media libraries are loaded at runtime. The packages do not
   contain them and still start on systems without them.
-- NVIDIA codec headers 12.1.14.1 require driver 531.61 (Windows) or 530.41.03
-  (Linux) or later. Newer headers would raise that requirement.
-- On Linux, `libva`, `libva-drm` and `libdrm` are linked through generated stubs
-  that load the system libraries on the first call. FFmpeg checks that they exist
-  when a VAAPI device is opened and returns an error when they do not
-  (`patches/ffmpeg/0010-vaapi-report-missing-libraries.patch`). Drivers are found
-  by the system's own `libva`.
-- The musl packages are fully static, cannot load GPU drivers and contain no
-  hardware codecs.
+- NVIDIA codec headers 12.1.14.1 require driver 531.61 (Windows) or later.
+  Newer headers would raise that requirement.
 - Vendor-specific decoders that are only selectable by name are not registered;
   decoding uses the hardware acceleration of FFmpeg's own decoders.
 
@@ -197,9 +168,6 @@ four jobs to limit peak compiler memory; set `BUILD_JOBS` to override it.
 `libpostproc` was removed upstream and is no longer packaged. These libraries
 require FFmpeg 9 bindings; applications using FFmpeg 7 bindings must migrate
 before adopting this runtime.
-macOS packaging rewrites dependencies to `@loader_path` and renews the ad-hoc
-signature after rewriting, so the libraries can load from the flat package on
-both Apple Silicon and Intel.
 
 ## Subtitle Preview Support
 
@@ -214,10 +182,6 @@ text subtitles can be passed to libass for the same preview path. PGS/DVB/DVD
 subtitles already decode to bitmaps and should be composited by the application.
 Container support depends on the subtitle codec carried by each track.
 
-System fonts are resolved through CoreText on macOS, DirectWrite/GDI on Windows,
-and Fontconfig on Linux. Linux hosts need a font installation and Fontconfig
-configuration (normally `/etc/fonts`). No font files are bundled. Applications
-can supply MKV font attachments through `ass_add_font` before rendering.
 
 `tools/build_subtitle_runtime.sh` builds pinned, SHA-256-checked static sources.
 The [libass Meson patch](./patches/libass/0001-meson-static-assembly.patch)
@@ -234,11 +198,6 @@ contains the seven FFmpeg archives, their third-party static dependencies,
 public FFmpeg/libass/disc headers, a build manifest and a relocatable
 `ffmpeg-static` pkg-config module.
 
-Use GCC on the existing glibc Linux packages (x64 or arm64), Clang on macOS
-(arm64 or Intel), or the matching MSYS2 toolchain on Windows (`MINGW64` GCC for
-win64, `CLANGARM64` LLVM/Clang for win-arm64). The `linux-musl-x64` and
-`linux-musl-arm64` packages below use Alpine's matching musl GCC toolchain.
-For example, from an extracted static package directory:
 
 ```sh
 export PKG_CONFIG_LIBDIR=lib/pkgconfig
@@ -247,26 +206,8 @@ cc player.c $(pkg-config --static --cflags --libs ffmpeg-static) -o player
 ```
 
 On Windows, use `gcc`/`clang` and `pkgconf` for this command, matching the
-target's toolchain. On macOS, use `clang` and target macOS 14.0 or later. The
-static package still uses platform system libraries and frameworks.
-
-Linux and macOS build both library types from a single FFmpeg configuration.
-Windows builds FFmpeg twice with shared and static configurations and reuses
-the same third-party archives. Each ZIP is extracted into its own directory
-for verification before its upload. Linux CI checks the shared libraries and
-the statically linked verifier for required glibc symbol versions above 2.39.
-
-### Linux musl static SDKs
-
-The [musl workflow](./.github/workflows/build-ffmpeg-musl.yml) builds a shared
-runtime and a static SDK on Alpine 3.22.2 for `linux-musl-x64` (x86-64-v2)
-and `linux-musl-arm64` (ARMv8-A with NEON).
-
-The shared runtime requires musl and bundles `libgcc_s.so.1`. For static
-linking, use a musl GCC toolchain matching the target architecture and the
-pkg-config command above. The SDK supplies `-fPIE` and `-static-pie` for a
-fully static executable. Text subtitle rendering requires
-[fonts and Fontconfig configuration](#subtitle-preview-support).
+target's toolchain. 
+The static package still uses platform system libraries and frameworks.
 
 ## Runtime Loading and Diagnostics
 
@@ -305,10 +246,7 @@ No external samples or audio output device are needed.
 
 The Windows builds first check static C++/pthread linkage with both toolchain
 drivers using `tools/verify_windows_linkage.cpp`, including a thread and an
-exception. The win-arm64 job additionally runs `tools/probe_windows_toolchain.sh`
-before the full build to confirm the compiler target, the produced PE machine
-type (ARM64) and native execution, and rejects any NEON assembly that touches
-the platform-reserved `x18`/`w18` registers.
+exception. 
 The complete static library group is passed as one linker argument so FFmpeg
 9's C++ driver selection cannot reorder the runtime libraries. Windows pkg-config
 link flags explicitly select the static winpthread archive, preventing encoder
@@ -318,28 +256,6 @@ explicit static C++ group and compiler driver provide those libraries instead.
 An explicit `-lgcc_s` would otherwise bypass `-static-libgcc` and add a DLL import.
 The linkage probe runs again with the encoder dependency flags before FFmpeg
 compilation. Packaged DLLs must still pass the final dependency check.
-
-The verifier also accepts a local sample. It decodes a bounded window, checks
-packet position metadata and key-packet provenance, then seeks, flushes and
-decodes another window with position export disabled. For example, after a
-macOS build:
-
-```sh
-ROOT=/absolute/path/to/work-root
-clang -O2 -Wall -Wextra -I"$ROOT/install/include" \
-  -I"$ROOT/subtitle-install/include" tools/verify_runtime.c \
-  "$ROOT/package/libavformat.63.dylib" \
-  "$ROOT/package/libavcodec.63.dylib" \
-  "$ROOT/package/libavutil.61.dylib" \
-  "$ROOT/package/libavdevice.63.dylib" \
-  "$ROOT/package/libavfilter.12.dylib" \
-  "$ROOT/package/libswscale.10.dylib" \
-  "$ROOT/package/libswresample.7.dylib" \
-  -o "$ROOT/package/verify_runtime"
-"$ROOT/package/verify_runtime" /path/to/AVS2.ts
-"$ROOT/package/verify_runtime" /path/to/DRA.ts dra
-"$ROOT/package/verify_runtime" /path/to/raw.cavs cavsvideo
-```
 
 Use `av3a` to verify an AV3A sample through MP4, TS and raw-stream remuxing
 without decoding (for example, `"$ROOT/package/verify_runtime" /path/to/sample.mp4 av3a`).
@@ -366,7 +282,6 @@ with the repository or uploaded by the workflows.
 - NVIDIA codec headers: https://github.com/FFmpeg/nv-codec-headers
 - AMD AMF headers: https://github.com/GPUOpen-LibrariesAndSDKs/AMF
 - Intel libvpl: https://github.com/intel/libvpl
-- Implib.so (generates the Linux VAAPI stubs): https://github.com/yugr/Implib.so
 - Opus: https://opus-codec.org/
 - uavs3d: https://github.com/uavs3/uavs3d
 - davs2-10bit: https://github.com/xatabhk/davs2-10bit
@@ -377,15 +292,10 @@ with the repository or uploaded by the workflows.
 - HarfBuzz 10.2.0: https://github.com/harfbuzz/harfbuzz
 - FriBidi 1.0.16: https://github.com/fribidi/fribidi
 - libunibreak 6.1: https://github.com/adah1972/libunibreak
-- Fontconfig 2.16.0 (Linux): https://github.com/fontconfig/fontconfig
-- Expat 2.6.4 (Linux): https://github.com/libexpat/libexpat
 
 ## Workflows
 
-- [`.github/workflows/build-ffmpeg-runtime-macos.yml`](./.github/workflows/build-ffmpeg-runtime-macos.yml)
 - [`.github/workflows/build-ffmpeg-runtime-windows.yml`](./.github/workflows/build-ffmpeg-runtime-windows.yml)
-- [`.github/workflows/build-ffmpeg-runtime-linux.yml`](./.github/workflows/build-ffmpeg-runtime-linux.yml)
-- [`.github/workflows/build-ffmpeg-musl.yml`](./.github/workflows/build-ffmpeg-musl.yml)
 
 ## Disc image input
 
