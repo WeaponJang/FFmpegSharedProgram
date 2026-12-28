@@ -1,4 +1,12 @@
-name: FFmpeg Runtime Windows win64/win-arm64 (9.0.2 GPL)
+name: FFmpeg Runtime Windows win64 (9.0.2 GPL)
+
+# 打包约定（三个 artifact 保持一致，避免 zip 嵌套）：
+# - 构建脚本只暂存目录：package/（shared 程序）、static-package/（static 程序）、
+#   static-sdk/（静态 SDK），不生成 .zip
+# - 每个 artifact 以 upload-artifact 上传"目录"，下载时由 GitHub 打成恰好一层 zip
+# - 不要把 .zip 文件作为 upload-artifact 的 path，否则下载后是 zip 套 zip
+# - 三个 upload 步骤都用 if: success()：只有构建、依赖校验和冒烟测试全部通过，
+#   才上传产物；避免校验失败时仍上传未经确认的包。
 
 on:
   workflow_dispatch:
@@ -7,6 +15,8 @@ env:
   FFMPEG_VERSION: "9.0.2"
   LICENSE_FLAVOR: "gpl"
   WORK_ROOT_DIR: ffmpeg-runtime-build
+  # 两个分支共用同一保留期，保证产物模式一致。
+  ARTIFACT_RETENTION_DAYS: "14"
 
 jobs:
   build-win64-runtime:
@@ -15,6 +25,33 @@ jobs:
 
     steps:
       - uses: actions/checkout@v4
+
+      - name: Verify required patch files (win64)
+        shell: bash
+        run: |
+          # 在长时间构建前确认构建脚本引用的全部补丁均已随仓库检出。
+          # 注：patches/ffmpeg/0009、0010 为历史遗留文件，构建脚本不引用，不在此清单中。
+          set -euo pipefail
+          missing=0
+          for p in \
+            patches/ffmpeg/0001-avs-dra-runtime.patch \
+            patches/ffmpeg/0002-av3a-demux-probing.patch \
+            patches/ffmpeg/0003-av3a-container-remux.patch \
+            patches/ffmpeg/0004-libdavs2-export-sequence-display-color-metadata.patch \
+            patches/ffmpeg/0005-embed-libass-in-avfilter.patch \
+            patches/ffmpeg/0006-av3a-stream-metadata.patch \
+            patches/ffmpeg/0007-embed-disc-libraries-in-avformat.patch \
+            patches/ffmpeg/0008-libdavs2-reset-reference-state-on-seek.patch \
+            patches/davs2-10bit/0001-enable-10bit-build-and-propagate-frame-packet-position.patch \
+            patches/davs2-10bit/0002-x86-build-avx-codepaths-as-dispatch-only.patch \
+            patches/davs2-10bit/0004-export-sequence-display-color-description.patch \
+            patches/davs2-10bit/0005-x86-10bit-motion-compensation.patch \
+            patches/davs2-10bit/0006-preprocess-buffered-bitstream-on-eof.patch \
+            patches/libass/0001-meson-static-assembly.patch; do
+            if [ ! -f "$p" ]; then echo "missing patch: $p" >&2; missing=1; fi
+          done
+          if [ "$missing" -ne 0 ]; then exit 1; fi
+          echo "all win64 patches present"
 
       - name: Point pacman at the canonical MSYS2 repo
         run: |
@@ -62,189 +99,112 @@ jobs:
             "$LICENSE_FLAVOR" \
             "$WORK_ROOT_UNIX"
 
-      - name: Verify shared ZIP
+      - name: Verify shared runtime
         shell: msys2 {0}
         run: |
           ROOT="$(cygpath -u "$RUNNER_TEMP/$WORK_ROOT_DIR")"
+          PACKAGE="$ROOT/package"
+          CHECK="$(cygpath -u "$RUNNER_TEMP/verify-runtime")"
           set -euo pipefail
-          PACKAGE="$(mktemp -d "$ROOT/shared-verify.XXXXXX")"
-          unzip -q "$ROOT/artifacts/ffmpeg-runtime-win64-$LICENSE_FLAVOR-shared-$FFMPEG_VERSION.zip" -d "$PACKAGE"
+          mkdir -p "$CHECK"
+          # 验证程序编译到发布目录之外，避免混入上传包；
+          # 运行时通过 PATH 让 Windows 加载器找到发布目录内的 DLL。
           gcc -O2 -Wall -Wextra -I"$ROOT/install/include" -I"$ROOT/subtitle-install/include" -I"$ROOT/disc-install/include" tools/verify_runtime.c \
             -L"$ROOT/install/lib" -lavformat -lavcodec -lavutil \
             -lavdevice -lavfilter -lswscale -lswresample \
-            -o "$PACKAGE/verify_runtime.exe"
-          "$PACKAGE/verify_runtime.exe"
+            -o "$CHECK/verify_runtime.exe"
+          PATH="$PACKAGE:$PATH" "$CHECK/verify_runtime.exe"
+
+      - name: Smoke test shared package
+        shell: msys2 {0}
+        run: |
+          ROOT="$(cygpath -u "$RUNNER_TEMP/$WORK_ROOT_DIR")"
+          PACKAGE="$ROOT/package"
+          set -euo pipefail
+          test -f "$PACKAGE/ffmpeg.exe"
+          test -f "$PACKAGE/ffprobe.exe"
+          test -f "$PACKAGE/manifest.txt"
+          # exe 与 DLL 同目录，直接运行即可验证加载器能解析全部依赖。
+          "$PACKAGE/ffmpeg.exe" -version
+          "$PACKAGE/ffprobe.exe" -version
+
+      - name: Smoke test static package
+        shell: msys2 {0}
+        run: |
+          ROOT="$(cygpath -u "$RUNNER_TEMP/$WORK_ROOT_DIR")"
+          PACKAGE="$ROOT/static-package"
+          set -euo pipefail
+          test -f "$PACKAGE/ffmpeg.exe"
+          test -f "$PACKAGE/ffprobe.exe"
+          test -f "$PACKAGE/manifest.txt"
+          "$PACKAGE/ffmpeg.exe" -version
+          "$PACKAGE/ffprobe.exe" -version
+
+      - name: Smoke test static SDK
+        shell: msys2 {0}
+        run: |
+          ROOT="$(cygpath -u "$RUNNER_TEMP/$WORK_ROOT_DIR")"
+          SDK="$ROOT/static-sdk"
+          set -euo pipefail
+          # SDK 只含头文件、静态库和 pkg-config 文件，不含可执行文件。
+          test -f "$SDK/lib/pkgconfig/ffmpeg-static.pc"
+          test -f "$SDK/lib/libavcodec.a"
+          test -f "$SDK/lib/libavutil.a"
+          test -f "$SDK/include/libavcodec/avcodec.h"
+          test -f "$SDK/manifest.txt"
+          # pkg-config 文件必须能被 pkgconf 解析；-L${libdir} 会在使用方机器上展开，
+          # 因此只检查 .pc 文件本身没有写死构建机的绝对路径。
+          PKG_CONFIG_PATH="$SDK/lib/pkgconfig" pkgconf --static --libs ffmpeg-static > "$RUNNER_TEMP/sdk-link-flags.txt"
+          if grep -nE -- '-L(/[A-Za-z]|[A-Za-z]:[\\/])' "$SDK/lib/pkgconfig/ffmpeg-static.pc"; then
+            echo "ffmpeg-static.pc contains a build-machine absolute path" >&2
+            exit 1
+          fi
+          echo "SDK link flags: $(cat "$RUNNER_TEMP/sdk-link-flags.txt")"
 
       - name: Upload shared artifact
+        if: success()
         uses: actions/upload-artifact@v4
         with:
+          # 上传暂存目录本身；下载得到 package 内文件的单层 zip。
           name: ffmpeg-runtime-win64-${{ env.LICENSE_FLAVOR }}-shared-${{ env.FFMPEG_VERSION }}
-          path: ${{ runner.temp }}\ffmpeg-runtime-build\artifacts\ffmpeg-runtime-win64-${{ env.LICENSE_FLAVOR }}-shared-${{ env.FFMPEG_VERSION }}.zip
+          path: ${{ runner.temp }}/ffmpeg-runtime-build/package
           if-no-files-found: error
-          retention-days: 14
+          retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
+
+      - name: Upload static artifact
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          # 与 shared 分支相同：上传目录，不生成也不上传 zip 文件。
+          # 内容：ffmpeg.exe / ffprobe.exe / manifest.txt。
+          name: ffmpeg-runtime-win64-${{ env.LICENSE_FLAVOR }}-static-${{ env.FFMPEG_VERSION }}
+          path: ${{ runner.temp }}/ffmpeg-runtime-build/static-package
+          if-no-files-found: error
+          retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
+
+      - name: Upload static SDK artifact
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          # 与另外两个分支相同：上传目录，不生成也不上传 zip 文件。
+          # 内容：include/（头文件）、lib/（静态库 + pkgconfig/ffmpeg-static.pc）、manifest.txt。
+          name: ffmpeg-runtime-win64-${{ env.LICENSE_FLAVOR }}-static-sdk-${{ env.FFMPEG_VERSION }}
+          path: ${{ runner.temp }}/ffmpeg-runtime-build/static-sdk
+          if-no-files-found: error
+          retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
 
       - name: Check hardware codecs
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         continue-on-error: true
         shell: msys2 {0}
         run: |
+          # 仅作诊断，不上传：硬件编解码能力取决于 runner GPU，不属于最终程序。
           ROOT="$(cygpath -u "$RUNNER_TEMP/$WORK_ROOT_DIR")"
+          PACKAGE="$ROOT/package"
           CHECK="$(cygpath -u "$RUNNER_TEMP/hardware-check")"
           mkdir -p "$CHECK"
-          unzip -qo "$ROOT/artifacts/ffmpeg-runtime-win64-$LICENSE_FLAVOR-shared-$FFMPEG_VERSION.zip" -d "$CHECK"
           gcc -O2 -Wall -Wextra -Wno-sign-compare -I"$ROOT/install/include" tools/verify_hardware.c \
             -L"$ROOT/install/lib" -lavcodec -lavutil -lm -o "$CHECK/verify_hardware.exe"
-          "$CHECK/verify_hardware.exe"
-
-      - name: Upload hardware check
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        uses: actions/upload-artifact@v4
-        with:
-          name: hardware-check-win64
-          path: ${{ runner.temp }}/hardware-check
-          if-no-files-found: warn
-          retention-days: 14
-
-      - name: Verify static ZIP
-        id: verify-static
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        shell: msys2 {0}
-        run: |
-          ROOT="$(cygpath -u "$RUNNER_TEMP/$WORK_ROOT_DIR")"
-          bash tools/verify_ffmpeg_static.sh windows "$ROOT/artifacts/ffmpeg-runtime-win64-$LICENSE_FLAVOR-static-$FFMPEG_VERSION.zip"
-
-      - name: Upload static artifact
-        if: ${{ !cancelled() && steps.verify-static.outcome == 'success' }}
-        uses: actions/upload-artifact@v4
-        with:
-          name: ffmpeg-runtime-win64-${{ env.LICENSE_FLAVOR }}-static-${{ env.FFMPEG_VERSION }}
-          path: ${{ runner.temp }}\ffmpeg-runtime-build\artifacts\ffmpeg-runtime-win64-${{ env.LICENSE_FLAVOR }}-static-${{ env.FFMPEG_VERSION }}.zip
-          if-no-files-found: error
-          retention-days: 14
-
-  build-win-arm64-runtime:
-    name: Build FFmpeg Runtime [win-arm64]
-    runs-on: windows-11-arm
-
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Point pacman at the canonical MSYS2 repo
-        run: |
-          # 与 win64 job 相同：改写预装 MSYS2 的 mirrorlist，绕过不稳定的重定向器。
-          $dir = 'C:\msys64\etc\pacman.d'
-          if (-not (Test-Path $dir)) { Write-Error "MSYS2 not found at $dir"; exit 1 }
-          Get-ChildItem "$dir\mirrorlist*" | ForEach-Object {
-            (Get-Content $_.FullName) -replace 'https://mirror\.msys2\.org/', 'https://repo.msys2.org/' |
-              Set-Content $_.FullName
-            Write-Host "rewritten $($_.Name)"
-          }
-
-      - name: Setup MSYS2 CLANGARM64
-        uses: msys2/setup-msys2@v2
-        with:
-          msystem: CLANGARM64
-          release: false
-          update: true
-          install: >-
-            diffutils
-            git
-            make
-            patch
-            perl
-            unzip
-            zip
-            mingw-w64-clang-aarch64-clang
-            mingw-w64-clang-aarch64-libc++
-            mingw-w64-clang-aarch64-cmake
-            mingw-w64-clang-aarch64-meson
-            mingw-w64-clang-aarch64-ninja
-            mingw-w64-clang-aarch64-pkgconf
-
-      - name: Probe native ARM64 toolchain
-        shell: msys2 {0}
-        run: |
-          set -euo pipefail
-          chmod +x tools/probe_windows_toolchain.sh
-          # MSYS2 的 bash 可能运行在模拟层；以编译器 target 与 PE 机器类型判定架构。
-          tools/probe_windows_toolchain.sh clang clang++ aarch64-w64- ARM64
-
-      - name: Build runtimes
-        id: build
-        shell: msys2 {0}
-        run: |
-          chmod +x tools/build_ffmpeg_runtime_windows.sh
-          WORK_ROOT_UNIX="$(cygpath -u "$RUNNER_TEMP/$WORK_ROOT_DIR")"
-          tools/build_ffmpeg_runtime_windows.sh \
-            "$FFMPEG_VERSION" \
-            "$LICENSE_FLAVOR" \
-            "$WORK_ROOT_UNIX" \
-            win-arm64
-
-      - name: Verify shared ZIP
-        shell: msys2 {0}
-        run: |
-          ROOT="$(cygpath -u "$RUNNER_TEMP/$WORK_ROOT_DIR")"
-          set -euo pipefail
-          PACKAGE="$(mktemp -d "$ROOT/shared-verify.XXXXXX")"
-          unzip -q "$ROOT/artifacts/ffmpeg-runtime-win-arm64-$LICENSE_FLAVOR-shared-$FFMPEG_VERSION.zip" -d "$PACKAGE"
-          READOBJ="$(clang -print-prog-name=llvm-readobj)"
-          for dll in "$PACKAGE"/*.dll; do
-            if ! "$READOBJ" --file-headers "$dll" | grep -qi 'IMAGE_FILE_MACHINE_ARM64'; then
-              echo "Unexpected PE machine type in $dll:" >&2
-              "$READOBJ" --file-headers "$dll" | grep -i machine >&2
-              exit 1
-            fi
-          done
-          clang -O2 -Wall -Wextra -I"$ROOT/install/include" -I"$ROOT/subtitle-install/include" -I"$ROOT/disc-install/include" tools/verify_runtime.c \
-            -L"$ROOT/install/lib" -lavformat -lavcodec -lavutil \
-            -lavdevice -lavfilter -lswscale -lswresample \
-            -o "$PACKAGE/verify_runtime.exe"
-          "$PACKAGE/verify_runtime.exe"
-
-      - name: Upload shared artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: ffmpeg-runtime-win-arm64-${{ env.LICENSE_FLAVOR }}-shared-${{ env.FFMPEG_VERSION }}
-          path: ${{ runner.temp }}\ffmpeg-runtime-build\artifacts\ffmpeg-runtime-win-arm64-${{ env.LICENSE_FLAVOR }}-shared-${{ env.FFMPEG_VERSION }}.zip
-          if-no-files-found: error
-          retention-days: 14
-
-      - name: Check hardware codecs
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        continue-on-error: true
-        shell: msys2 {0}
-        run: |
-          ROOT="$(cygpath -u "$RUNNER_TEMP/$WORK_ROOT_DIR")"
-          CHECK="$(cygpath -u "$RUNNER_TEMP/hardware-check")"
-          mkdir -p "$CHECK"
-          unzip -qo "$ROOT/artifacts/ffmpeg-runtime-win-arm64-$LICENSE_FLAVOR-shared-$FFMPEG_VERSION.zip" -d "$CHECK"
-          clang -O2 -Wall -Wextra -Wno-sign-compare -I"$ROOT/install/include" tools/verify_hardware.c \
-            -L"$ROOT/install/lib" -lavcodec -lavutil -lm -o "$CHECK/verify_hardware.exe"
-          "$CHECK/verify_hardware.exe"
-
-      - name: Upload hardware check
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        uses: actions/upload-artifact@v4
-        with:
-          name: hardware-check-win-arm64
-          path: ${{ runner.temp }}/hardware-check
-          if-no-files-found: warn
-          retention-days: 14
-
-      - name: Verify static ZIP
-        id: verify-static
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        shell: msys2 {0}
-        run: |
-          ROOT="$(cygpath -u "$RUNNER_TEMP/$WORK_ROOT_DIR")"
-          bash tools/verify_ffmpeg_static.sh windows "$ROOT/artifacts/ffmpeg-runtime-win-arm64-$LICENSE_FLAVOR-static-$FFMPEG_VERSION.zip" win-arm64
-
-      - name: Upload static artifact
-        if: ${{ !cancelled() && steps.verify-static.outcome == 'success' }}
-        uses: actions/upload-artifact@v4
-        with:
-          name: ffmpeg-runtime-win-arm64-${{ env.LICENSE_FLAVOR }}-static-${{ env.FFMPEG_VERSION }}
-          path: ${{ runner.temp }}\ffmpeg-runtime-build\artifacts\ffmpeg-runtime-win-arm64-${{ env.LICENSE_FLAVOR }}-static-${{ env.FFMPEG_VERSION }}.zip
-          if-no-files-found: error
-          retention-days: 14
+          PATH="$PACKAGE:$PATH" "$CHECK/verify_hardware.exe"
+# 注：部分内容可能由AI生成
+# 注：部分内容可能由AI生成
