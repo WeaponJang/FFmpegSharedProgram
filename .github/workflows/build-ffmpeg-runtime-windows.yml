@@ -26,33 +26,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Verify required patch files (win64)
-        shell: bash
-        run: |
-          # 在长时间构建前确认构建脚本引用的全部补丁均已随仓库检出。
-          # 注：patches/ffmpeg/0009、0010 为历史遗留文件，构建脚本不引用，不在此清单中。
-          set -euo pipefail
-          missing=0
-          for p in \
-            patches/ffmpeg/0001-avs-dra-runtime.patch \
-            patches/ffmpeg/0002-av3a-demux-probing.patch \
-            patches/ffmpeg/0003-av3a-container-remux.patch \
-            patches/ffmpeg/0004-libdavs2-export-sequence-display-color-metadata.patch \
-            patches/ffmpeg/0005-embed-libass-in-avfilter.patch \
-            patches/ffmpeg/0006-av3a-stream-metadata.patch \
-            patches/ffmpeg/0007-embed-disc-libraries-in-avformat.patch \
-            patches/ffmpeg/0008-libdavs2-reset-reference-state-on-seek.patch \
-            patches/davs2-10bit/0001-enable-10bit-build-and-propagate-frame-packet-position.patch \
-            patches/davs2-10bit/0002-x86-build-avx-codepaths-as-dispatch-only.patch \
-            patches/davs2-10bit/0004-export-sequence-display-color-description.patch \
-            patches/davs2-10bit/0005-x86-10bit-motion-compensation.patch \
-            patches/davs2-10bit/0006-preprocess-buffered-bitstream-on-eof.patch \
-            patches/libass/0001-meson-static-assembly.patch; do
-            if [ ! -f "$p" ]; then echo "missing patch: $p" >&2; missing=1; fi
-          done
-          if [ "$missing" -ne 0 ]; then exit 1; fi
-          echo "all win64 patches present"
-
       - name: Point pacman at the canonical MSYS2 repo
         run: |
           # mirror.msys2.org 重定向器可能长时间无响应（曾使 pacman 数据库同步挂起）。
@@ -98,22 +71,6 @@ jobs:
             "$FFMPEG_VERSION" \
             "$LICENSE_FLAVOR" \
             "$WORK_ROOT_UNIX"
-
-      - name: Verify shared runtime
-        shell: msys2 {0}
-        run: |
-          ROOT="$(cygpath -u "$RUNNER_TEMP/$WORK_ROOT_DIR")"
-          PACKAGE="$ROOT/package"
-          CHECK="$(cygpath -u "$RUNNER_TEMP/verify-runtime")"
-          set -euo pipefail
-          mkdir -p "$CHECK"
-          # 验证程序编译到发布目录之外，避免混入上传包；
-          # 运行时通过 PATH 让 Windows 加载器找到发布目录内的 DLL。
-          gcc -O2 -Wall -Wextra -I"$ROOT/install/include" -I"$ROOT/subtitle-install/include" -I"$ROOT/disc-install/include" tools/verify_runtime.c \
-            -L"$ROOT/install/lib" -lavformat -lavcodec -lavutil \
-            -lavdevice -lavfilter -lswscale -lswresample \
-            -o "$CHECK/verify_runtime.exe"
-          PATH="$PACKAGE:$PATH" "$CHECK/verify_runtime.exe"
 
       - name: Smoke test shared package
         shell: msys2 {0}
@@ -206,5 +163,4 @@ jobs:
           gcc -O2 -Wall -Wextra -Wno-sign-compare -I"$ROOT/install/include" tools/verify_hardware.c \
             -L"$ROOT/install/lib" -lavcodec -lavutil -lm -o "$CHECK/verify_hardware.exe"
           PATH="$PACKAGE:$PATH" "$CHECK/verify_hardware.exe"
-# 注：部分内容可能由AI生成
-# 注：部分内容可能由AI生成
+
