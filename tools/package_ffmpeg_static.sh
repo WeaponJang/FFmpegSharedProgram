@@ -1,14 +1,24 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# Stage the static FFmpeg SDK (headers, static archives, pkg-config file, manifest).
+# Output mode:
+# - default          : create a ZIP at <output-zip>
+# - <stage-dir> given : copy the staged tree into <stage-dir> instead of zipping,
+#                      so callers that upload directories never produce nested zips.
 platform="${1:?Missing target platform}"
 version="${2:?Missing FFmpeg version}"
 license_flavor="${3:?Missing license flavor}"
 work_root="${4:?Missing build work root}"
 install_root="${5:?Missing FFmpeg install directory}"
 config_mak="${6:?Missing FFmpeg config.mak}"
-artifact="${7:?Missing output ZIP path}"
+artifact="${7:-}"
 target="${8:-}"
+stage_dir="${9:-}"
+if [[ -z "$artifact" && -z "$stage_dir" ]]; then
+  echo "Missing output ZIP path or stage directory" >&2
+  exit 1
+fi
 case "$platform:$target" in
   windows:|windows:win64|windows:win-arm64)
     [[ -n "$target" ]] && target_arch="$target" || target_arch=win64
@@ -24,9 +34,14 @@ case "$platform:$target" in
     exit 1
     ;;
 esac
-artifact="$(cd "$(dirname "$artifact")" && pwd)/$(basename "$artifact")"
+if [[ -n "$artifact" ]]; then
+  artifact="$(cd "$(dirname "$artifact")" && pwd)/$(basename "$artifact")"
+  stage_parent="$(dirname "$artifact")"
+else
+  stage_parent="$(cd "$(dirname "$stage_dir")" && pwd)"
+fi
 
-stage="$(mktemp -d "$(dirname "$artifact")/.static-package.XXXXXX")"
+stage="$(mktemp -d "$stage_parent/.static-package.XXXXXX")"
 trap 'rm -rf -- "$stage"' EXIT
 mkdir -p "$stage/lib/pkgconfig" "$stage/include"
 cp -R "$install_root/include/." "$stage/include/"
@@ -175,9 +190,18 @@ EOF
   printf '  %s\n' "$stage"/lib/*.a | sed "s|$stage/||"
 } > "$stage/manifest.txt"
 
-rm -f -- "$artifact"
-(
-  cd "$stage"
-  zip -qr "$artifact" include lib manifest.txt
-)
-echo "Created artifact: $artifact"
+if [[ -n "$stage_dir" ]]; then
+  # Directory output: the caller uploads this directory directly.
+  rm -rf -- "$stage_dir"
+  mkdir -p "$stage_dir"
+  cp -R "$stage/." "$stage_dir/"
+  echo "Staged static SDK at: $stage_dir"
+else
+  rm -f -- "$artifact"
+  (
+    cd "$stage"
+    zip -qr "$artifact" include lib manifest.txt
+  )
+  echo "Created artifact: $artifact"
+fi
+# 注：部分内容可能由AI生成
