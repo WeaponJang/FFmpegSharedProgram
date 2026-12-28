@@ -98,12 +98,8 @@ encoder_cmake() {
 
 encoder_source opus-1.6.1.tar.gz https://downloads.xiph.org/releases/opus/opus-1.6.1.tar.gz \
   6ffcb593207be92584df15b32466ed64bbec99109f007c82205f0194572411a1 opus-1.6.1
-# opus 1.6.1 的 celt/arm/armcpu.c 没有本平台（MinGW/非 MSVC Windows）的探测实现，
-# 且其 aarch64 预判按小写 CMAKE_SYSTEM_PROCESSOR 匹配、在 Windows 上不命中
-# （MSYS2 发行包同样需要该补丁）。补丁新增 IsProcessorFeaturePresent 分支；
-# 其余平台的代码路径保持不变。
-patch -d "$ENCODER_SOURCE/opus-1.6.1" -p1 --batch --forward --fuzz=0 \
-  <"$ENCODER_SCRIPT_DIR/../patches/opus/0001-arm64-windows-cpu-features.patch"
+# 注：opus 1.6.1 在 Windows ARM64 + MinGW 下缺少 CPU 特性探测，需要补丁；
+# 本脚本只面向 win64（x86_64），该代码路径不参与编译，因此不再打补丁。
 encoder_cmake "$ENCODER_SOURCE/opus-1.6.1" opus -DOPUS_BUILD_TESTING=OFF -DOPUS_BUILD_PROGRAMS=OFF \
   -DOPUS_DRED=OFF -DOPUS_OSCE=OFF -DOPUS_INSTALL_PKG_CONFIG_MODULE=ON
 
@@ -315,3 +311,4 @@ x264: b35605ace3ddf7c1a5d67a2eb553f034aef41d55 (8/10-bit, static)
 x265: 4.3 (8/10/12-bit, static multilib)$X265_ASM_NOTE
 VERSIONS
 fi
+# 注：部分内容可能由AI生成
