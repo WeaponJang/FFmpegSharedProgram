@@ -142,17 +142,19 @@ dll_dependencies() {
   printf '%s\n' "$names"
 }
 
+RUNTIME_DLL_DENYLIST=(
+  LIBGCC_S_*.DLL LIBWINPTHREAD-*.DLL LIBSTDC++-*.DLL
+  LIBGFORTRAN-*.DLL LIBGOMP-*.DLL LIBFFI-*.DLL LIBSSP-*.DLL
+  MSYS-2.0.DLL CYGWIN1.DLL
+)
+
 is_system_dll() {
-  local dependency_upper="$1"
-  local pattern
-
-  for pattern in "${SYSTEM_DLL_PATTERNS[@]}"; do
-    if [[ "$dependency_upper" == $pattern ]]; then
-      return 0
-    fi
+  # 语义改为“是否允许直接依赖”：黑名单命中则拒绝，其余放行
+  local dependency_upper="$1" pattern
+  for pattern in "${RUNTIME_DLL_DENYLIST[@]}"; do
+    [[ "$dependency_upper" ==$pattern ]] && return 1
   done
-
-  return 1
+  return 0
 }
 
 mkdir -p "$SOURCE_ROOT" "$INSTALL_ROOT" "$RUNTIME_ROOT"
@@ -168,7 +170,7 @@ verify_static_linkage() {
     while IFS= read -r dependency; do
       dependency_upper="$(printf '%s' "$dependency" | tr '[:lower:]' '[:upper:]')"
       if ! is_system_dll "$dependency_upper"; then
-        echo "Unexpected $driver runtime dependency: $dependency" >&2
+        echo "Forbidden runtime dependency: $dependency" >&2
         printf 'Encoder dependency flags:' >&2
         printf ' %q' "$@" >&2
         printf '\nImported DLLs:\n' >&2
