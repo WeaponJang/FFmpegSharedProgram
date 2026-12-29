@@ -1,8 +1,8 @@
 name: FFmpeg Runtime Windows win64 (9.0.2 GPL)
 
-# 打包约定（三个 artifact 保持一致，避免 zip 嵌套）：
-# - 构建脚本只暂存目录：package/（shared 程序）、static-package/（static 程序）、
-#   static-sdk/（静态 SDK），不生成 .zip
+# 打包约定（两个 artifact 保持一致，避免 zip 嵌套）：
+# - 构建脚本只暂存目录：package/（shared 程序）、static-package/（static 程序），
+#   不生成 .zip
 # - 每个 artifact 以 upload-artifact 上传"目录"，下载时由 GitHub 打成恰好一层 zip
 # - 不要把 .zip 文件作为 upload-artifact 的 path，否则下载后是 zip 套 zip
 
@@ -95,27 +95,6 @@ jobs:
           "$PACKAGE/ffmpeg.exe" -version
           "$PACKAGE/ffprobe.exe" -version
 
-      - name: Smoke test static SDK
-        shell: msys2 {0}
-        run: |
-          ROOT="$(cygpath -u "$RUNNER_TEMP/$WORK_ROOT_DIR")"
-          SDK="$ROOT/static-sdk"
-          set -euo pipefail
-          # SDK 只含头文件、静态库和 pkg-config 文件，不含可执行文件。
-          test -f "$SDK/lib/pkgconfig/ffmpeg-static.pc"
-          test -f "$SDK/lib/libavcodec.a"
-          test -f "$SDK/lib/libavutil.a"
-          test -f "$SDK/include/libavcodec/avcodec.h"
-          test -f "$SDK/manifest.txt"
-          # pkg-config 文件必须能被 pkgconf 解析；-L${libdir} 会在使用方机器上展开，
-          # 因此只检查 .pc 文件本身没有写死构建机的绝对路径。
-          PKG_CONFIG_PATH="$SDK/lib/pkgconfig" pkgconf --static --libs ffmpeg-static > "$RUNNER_TEMP/sdk-link-flags.txt"
-          if grep -nE -- '-L(/[A-Za-z]|[A-Za-z]:[\\/])' "$SDK/lib/pkgconfig/ffmpeg-static.pc"; then
-            echo "ffmpeg-static.pc contains a build-machine absolute path" >&2
-            exit 1
-          fi
-          echo "SDK link flags: $(cat "$RUNNER_TEMP/sdk-link-flags.txt")"
-
       - name: Upload shared artifact
         if: success()
         uses: actions/upload-artifact@v4
@@ -134,17 +113,6 @@ jobs:
           # 内容：ffmpeg.exe / ffprobe.exe / manifest.txt。
           name: ffmpeg-runtime-win64-${{ env.LICENSE_FLAVOR }}-static-${{ env.FFMPEG_VERSION }}
           path: ${{ runner.temp }}/ffmpeg-runtime-build/static-package
-          if-no-files-found: error
-          retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
-
-      - name: Upload static SDK artifact
-        if: success()
-        uses: actions/upload-artifact@v4
-        with:
-          # 与另外两个分支相同：上传目录，不生成也不上传 zip 文件。
-          # 内容：include/（头文件）、lib/（静态库 + pkgconfig/ffmpeg-static.pc）、manifest.txt。
-          name: ffmpeg-runtime-win64-${{ env.LICENSE_FLAVOR }}-static-sdk-${{ env.FFMPEG_VERSION }}
-          path: ${{ runner.temp }}/ffmpeg-runtime-build/static-sdk
           if-no-files-found: error
           retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
 
