@@ -110,7 +110,7 @@ jobs:
 
       - name: Upload shared artifact
         if: success()
-        uses: actions/upload-artifact@v5
+        uses: actions/upload-artifact@v7
         with:
           # 上传暂存目录本身；下载得到 package 内文件的单层 zip。
           name: ffmpeg-runtime-win64-${{ env.LICENSE_FLAVOR }}-shared-${{ env.FFMPEG_VERSION }}
@@ -120,7 +120,7 @@ jobs:
 
       - name: Upload static artifact
         if: success()
-        uses: actions/upload-artifact@v5
+        uses: actions/upload-artifact@v7
         with:
           # 与 shared 分支相同：上传目录，不生成也不上传 zip 文件。
           # 内容：ffmpeg.exe / ffprobe.exe / manifest.txt。
