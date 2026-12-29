@@ -5,8 +5,6 @@ name: FFmpeg Runtime Windows win64 (9.0.2 GPL)
 #   static-sdk/（静态 SDK），不生成 .zip
 # - 每个 artifact 以 upload-artifact 上传"目录"，下载时由 GitHub 打成恰好一层 zip
 # - 不要把 .zip 文件作为 upload-artifact 的 path，否则下载后是 zip 套 zip
-# - 三个 upload 步骤都用 if: success()：只有构建、依赖校验和冒烟测试全部通过，
-#   才上传产物；避免校验失败时仍上传未经确认的包。
 
 on:
   workflow_dispatch:
@@ -16,7 +14,7 @@ env:
   LICENSE_FLAVOR: "gpl"
   WORK_ROOT_DIR: ffmpeg-runtime-build
   # 两个分支共用同一保留期，保证产物模式一致。
-  ARTIFACT_RETENTION_DAYS: "14"
+  ARTIFACT_RETENTION_DAYS: "28"
 
 jobs:
   build-win64-runtime:
@@ -24,7 +22,7 @@ jobs:
     runs-on: windows-latest
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Point pacman at the canonical MSYS2 repo
         run: |
@@ -42,7 +40,7 @@ jobs:
       - name: Setup MSYS2
         uses: msys2/setup-msys2@v2
         with:
-          msystem: MINGW64
+          msystem: UCRT64
           release: false
           update: true
           install: >-
@@ -53,13 +51,13 @@ jobs:
             perl
             unzip
             zip
-            mingw-w64-x86_64-binutils
-            mingw-w64-x86_64-cmake
-            mingw-w64-x86_64-gcc
-            mingw-w64-x86_64-nasm
-            mingw-w64-x86_64-meson
-            mingw-w64-x86_64-ninja
-            mingw-w64-x86_64-pkgconf
+            mingw-w64-ucrt-x86_64-binutils
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-nasm
+            mingw-w64-ucrt-x86_64-meson
+            mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-pkgconf
 
       - name: Build runtimes
         id: build
