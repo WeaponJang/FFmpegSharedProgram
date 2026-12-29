@@ -483,7 +483,7 @@ CONFIGURE_FLAGS=(
   --enable-libbluray
   --enable-filter=ass,subtitles
   --disable-ffplay
-  --disable-vfwcap
+  --disable-devices
   --enable-d3d11va
   --enable-dxva2
   "--extra-ldflags=${STATIC_RUNTIME_FLAGS[*]}"
