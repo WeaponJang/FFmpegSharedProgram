@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
-
+export LC_ALL=C
 # Build two Windows x64 (win64) FFmpeg packages from one tree:
 # - shared package : ffmpeg.exe / ffprobe.exe linked against the FFmpeg shared
 #                    DLLs, staged together with those DLLs in one directory
@@ -550,27 +550,33 @@ build_ffmpeg "$SOURCE_DIR" "$INSTALL_ROOT" "${SHARED_BUILD_FLAGS[@]}"
 
 # DLL 文件名带 soname 主版本号，随 FFmpeg 版本变化，因此按实际安装产物动态收集。
 mapfile -t LIBRARY_NAMES < <(
-  find "$INSTALL_ROOT/bin" -maxdepth 1 -type f -name '*.dll' -printf '%f\n' | sort
+    find "$INSTALL_ROOT/bin" -maxdepth 1 -type f -name '*.dll' -printf '%f\n' | LC_ALL=C sort
 )
 if [[ ${#LIBRARY_NAMES[@]} -eq 0 ]]; then
   echo "No shared FFmpeg libraries were installed under $INSTALL_ROOT/bin" >&2
   exit 1
 fi
 
-# 校验“去掉 -<major>.dll 后缀后的库名集合”，与具体版本解耦；
 # 既拦住少装库，也拦住多出意外 DLL。
-expected_library_set="avcodec avdevice avfilter avformat swresample swscale avutil"
-actual_library_set="$(
-  printf '%s\n' "${LIBRARY_NAMES[@]}" |
-    sed -E 's/-[0-9]+\.dll$//' | sort | tr '\n' ' ' | sed 's/ $//'
-)"
+# 期望值与实际值都归一化为 C locale 下的有序集合后按集合比较，
+# 避免硬编码顺序与 sort 结果不一致造成误报；失败时直接报告缺失/多余的库。
+expected_library_names=(avcodec avdevice avfilter avformat swresample swscale avutil)
+expected_library_set="$( printf '%s\n' "${expected_library_names[@]}" | LC_ALL=C sort -u )"
+actual_library_set="$( printf '%s\n' "${LIBRARY_NAMES[@]}" | sed -E 's/-[0-9]+\.dll$//' | LC_ALL=C sort -u )"
 if [[ "$actual_library_set" != "$expected_library_set" ]]; then
-  echo "Unexpected FFmpeg shared library set: $actual_library_set" >&2
-  echo "Expected library names: $expected_library_set" >&2
-  echo "Installed DLLs:" >&2
-  printf '  %s\n' "${LIBRARY_NAMES[@]}" >&2
-  exit 1
+    echo "Unexpected FFmpeg shared library set." >&2
+    echo "Missing libraries:" >&2
+    comm -23 <(printf '%s\n' "$expected_library_set") <(printf '%s\n' "$actual_library_set") \
+        | sed 's/^/  - /' >&2
+    echo "Unexpected libraries:" >&2
+    comm -13 <(printf '%s\n' "$expected_library_set") <(printf '%s\n' "$actual_library_set") \
+        | sed 's/^/  + /' >&2
+    echo "Installed DLLs:" >&2
+    printf '  %s\n' "${LIBRARY_NAMES[@]}" >&2
+    exit 1
 fi
+
+
 
 for library_name in "${LIBRARY_NAMES[@]}"; do
   source_path="$INSTALL_ROOT/bin/$library_name"
