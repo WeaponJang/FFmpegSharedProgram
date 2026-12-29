@@ -68,8 +68,6 @@ INSTALL_ROOT="$WORK_ROOT/install"
 PACKAGE_ROOT="$WORK_ROOT/package"
 RUNTIME_ROOT="$PACKAGE_ROOT"
 STATIC_PACKAGE_ROOT="$WORK_ROOT/static-package"
-# 静态分支的 SDK（头文件 + 静态库 + pkg-config）单独成目录、单独上传，不混入程序包。
-STATIC_SDK_ROOT="$WORK_ROOT/static-sdk"
 PKG_CONFIG_BIN="${PKG_CONFIG_BIN:-pkgconf}"
 CPU_COUNT="${BUILD_JOBS:-$(nproc)}"
 ENABLE_LIBDAVS2=false
@@ -277,7 +275,7 @@ patch -d "$SOURCE_DIR" -p1 --batch --forward --fuzz=0 <"$FFMPEG_DISC_EMBED_PATCH
 patch -d "$SOURCE_DIR" -p1 --batch --forward --fuzz=0 --dry-run <"$FFMPEG_AV3A_METADATA_PATCH_PATH" >/dev/null
 patch -d "$SOURCE_DIR" -p1 --batch --forward --fuzz=0 <"$FFMPEG_AV3A_METADATA_PATCH_PATH"
 
-rm -rf "$INSTALL_ROOT" "$STATIC_INSTALL_ROOT" "$PACKAGE_ROOT" "$STATIC_PACKAGE_ROOT" "$STATIC_SDK_ROOT" "$UAVS3D_INSTALL_ROOT" "$UAVS3D_SOURCE_DIR" "$DAVS2_INSTALL_ROOT" "$DAVS2_SOURCE_DIR"
+rm -rf "$INSTALL_ROOT" "$STATIC_INSTALL_ROOT" "$PACKAGE_ROOT" "$STATIC_PACKAGE_ROOT" "$UAVS3D_INSTALL_ROOT" "$UAVS3D_SOURCE_DIR" "$DAVS2_INSTALL_ROOT" "$DAVS2_SOURCE_DIR"
 mkdir -p "$INSTALL_ROOT" "$RUNTIME_ROOT" "$UAVS3D_INSTALL_ROOT"
 
 git init "$UAVS3D_SOURCE_DIR" >/dev/null
@@ -606,21 +604,9 @@ for program_name in "${PROGRAM_NAMES[@]}"; do
   chmod u+w "$STATIC_PACKAGE_ROOT/$program_name"
 done
 
-# 第 9 个参数指定目录输出，脚本只暂存、不生成 zip，避免上传时 zip 套 zip。
-# 第 7 个参数仅用于确定临时暂存目录的父目录，目录模式下不会生成该文件。
-bash "$SCRIPT_DIR/package_ffmpeg_static.sh" windows "$FFMPEG_VERSION" "$LICENSE_FLAVOR" \
-  "$WORK_ROOT" "$STATIC_INSTALL_ROOT" "$STATIC_SOURCE_DIR/ffbuild/config.mak" \
-  "$WORK_ROOT/static-sdk.zip" win64 "$STATIC_SDK_ROOT"
-
-if [[ ! -f "$STATIC_SDK_ROOT/lib/pkgconfig/ffmpeg-static.pc" || ! -f "$STATIC_SDK_ROOT/lib/libavcodec.a" ]]; then
-  echo "Static SDK was not staged as expected under $STATIC_SDK_ROOT" >&2
-  exit 1
-fi
-
 verify_runtime_dependencies "$STATIC_PACKAGE_ROOT" "static package"
 write_manifest "$STATIC_PACKAGE_ROOT/manifest.txt" "static (self-contained CLI)" \
   "--prefix=$STATIC_INSTALL_ROOT" "${CONFIGURE_FLAGS[@]}" "${STATIC_BUILD_FLAGS[@]}"
 
 echo "Shared package staged at: $RUNTIME_ROOT"
 echo "Static package staged at: $STATIC_PACKAGE_ROOT"
-echo "Static SDK staged at: $STATIC_SDK_ROOT"
