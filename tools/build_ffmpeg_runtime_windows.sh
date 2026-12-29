@@ -486,6 +486,7 @@ CONFIGURE_FLAGS=(
   --windres=windres
   --pkg-config="$PKG_CONFIG_BIN"
   --pkg-config-flags=--static
+  --disable-network
   --disable-doc
   --disable-debug
   --disable-autodetect
@@ -494,6 +495,7 @@ CONFIGURE_FLAGS=(
   --enable-filter=ass,subtitles
   --disable-ffplay
   --disable-devices
+  --disable-avdevice
   --enable-d3d11va
   --enable-dxva2
   "--extra-ldflags=${STATIC_RUNTIME_FLAGS[*]}"
@@ -571,7 +573,7 @@ fi
 # 既拦住少装库，也拦住多出意外 DLL。
 # 期望值与实际值都归一化为 C locale 下的有序集合后按集合比较，
 # 避免硬编码顺序与 sort 结果不一致造成误报；失败时直接报告缺失/多余的库。
-expected_library_names=(avcodec avdevice avfilter avformat swresample swscale avutil)
+expected_library_names=(avcodec avfilter avformat swresample swscale avutil)
 expected_library_set="$( printf '%s\n' "${expected_library_names[@]}" | LC_ALL=C sort -u )"
 actual_library_set="$( printf '%s\n' "${LIBRARY_NAMES[@]}" | sed -E 's/-[0-9]+\.dll$//' | LC_ALL=C sort -u )"
 if [[ "$actual_library_set" != "$expected_library_set" ]]; then
