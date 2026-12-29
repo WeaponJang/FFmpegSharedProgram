@@ -1,18 +1,19 @@
 #!/usr/bin/env bash
 set -euo pipefail
 export LC_ALL=C
-# Build two Windows x64 (win64) FFmpeg packages from one tree:
-# - shared package : ffmpeg.exe / ffprobe.exe linked against the FFmpeg shared
-#                    DLLs, staged together with those DLLs in one directory
-# - static package : fully static ffmpeg.exe / ffprobe.exe, no FFmpeg DLLs
-# Both packages are staged as plain directories (package/ and static-package/);
-# this script never creates .zip files. The workflow uploads the directories
-# directly, so each downloaded artifact contains exactly one zip level.
-# - libuavs3d is built as a static dependency and linked into FFmpeg
-# - D3D11VA and DXVA2 hardware decoding are enabled through Windows system APIs
-# - unexpected non-system DLL dependencies in any DLL or EXE fail the build
+
 # 软件编码器由公共依赖脚本构建，并通过显式白名单启用。
-# win64 使用 MSYS2 MINGW64 GCC 构建。
+# win64 使用 MSYS2 UCRT64 GCC 构建（见下方 TOOLCHAIN_* 说明）。
+#
+# 工具链口径（与 workflow build-ffmpeg-runtime-windows.yml 保持一致）：
+# - MSYS2 环境：UCRT64，编译器为 mingw-w64-ucrt-x86_64-gcc
+#   （绝对路径 /ucrt64/bin/gcc；无前缀 gcc/g++ 在 UCRT64 shell 里即指向它）
+# - 目标三元组仍是 x86_64-w64-mingw32，产物是原生 win64 PE，FFmpeg 内部的
+#   pkg-config arch 目录仍叫 "win64"（FF_PKG_CONFIG_ARCH），这与 MSYS2 的
+#   UCRT64/MSYS 子系统名是两回事，不要混淆
+# - 运行时基线：UCRT64 产物依赖 UCRT（ucrtbase.dll、VCRUNTIME*.dll、
+#   api-ms-win-*.dll），这些是 Windows 10+ 系统组件，不属于“外部依赖”，
+#   因此不在 RUNTIME_DLL_DENYLIST 内；产物最低支持 Windows 10，而非 Win7
 
 FFMPEG_VERSION="${1:?usage: build_ffmpeg_runtime_windows.sh <ffmpeg-version> <gpl|lgpl> [work-root] }"
 LICENSE_FLAVOR="${2:?usage: build_ffmpeg_runtime_windows.sh <ffmpeg-version> <gpl|lgpl> [work-root] }"
@@ -127,8 +128,11 @@ RUNTIME_DLL_DENYLIST=(
   MSYS-2.0.DLL CYGWIN1.DLL
 )
 
+
 is_system_dll() {
-  # 语义改为“是否允许直接依赖”：黑名单命中则拒绝，其余放行
+  # 语义改为“是否允许直接依赖”：黑名单命中则拒绝，其余放行。
+  # UCRT64 下 ucrtbase / VCRUNTIME / api-ms-win-* 等 UCRT 组件属 Windows 10+
+  # 系统运行库，未进黑名单即放行；产物最低支持 Windows 10（非 Win7）。
   local dependency_upper="$1" pattern
   for pattern in "${RUNTIME_DLL_DENYLIST[@]}"; do
     [[ "$dependency_upper" == $pattern ]] && return 1
@@ -137,6 +141,31 @@ is_system_dll() {
 }
 
 mkdir -p "$SOURCE_ROOT" "$INSTALL_ROOT" "$RUNTIME_ROOT"
+
+# pkgconf 对齐自检（UCRT64）：确认 PKG_CONFIG_BIN 解析到的是 UCRT64 工具链
+# 自带的 pkgconf，而不是 msys(/usr) 或 MINGW64(/mingw64) 的同名工具，避免
+# .pc 搜索前缀串到别的子系统导致依赖探测静默失败或装错库。
+pkgconf_selfcheck() {
+  local bin_path real_path
+  bin_path="$(command -v "$PKG_CONFIG_BIN" || true)"
+  if [[ -z "$bin_path" ]]; then
+    echo "pkgconf not found on PATH (PKG_CONFIG_BIN=$PKG_CONFIG_BIN). Install mingw-w64-ucrt-x86_64-pkgconf." >&2
+    exit 1
+  fi
+  real_path="$(cd "$(dirname "$bin_path")" && pwd)/$(basename "$bin_path")"
+  case "$real_path" in
+    /ucrt64/*|/c/msys64/ucrt64/*|*:/ucrt64/*|*ucrt64*)
+      ;;
+    *)
+      echo "Warning: PKG_CONFIG_BIN resolves to $real_path, expected a /ucrt64/ path." >&2
+      echo "         UCRT64 builds should use the ucrt64 pkgconf to avoid cross-prefix .pc leaks." >&2
+      ;;
+  esac
+  # 记录实际 pkg-config 搜索前缀，便于排查依赖探测问题。
+  echo "pkgconf: $real_path"
+  echo "pkg-config default path: $("$PKG_CONFIG_BIN" --variable pc_path pkg-config 2>/dev/null || echo unknown)"
+}
+pkgconf_selfcheck
 
 # 同时检查直接 pthread 调用与 C++ 线程引用，禁止混入动态线程或 C++ 运行库。
 verify_static_linkage() {
@@ -204,6 +233,8 @@ write_manifest() {
     echo "FFmpeg version: $FFMPEG_VERSION"
     echo "License flavor: $LICENSE_FLAVOR"
     echo "Target architecture: win64"
+    echo "Toolchain: MSYS2 UCRT64 (mingw-w64-ucrt-x86_64-gcc)"
+    echo "Runtime baseline: Windows 10+ (links UCRT: ucrtbase/VCRUNTIME/api-ms-win-*)"
     echo "Package linkage: $linkage"
     echo "Blu-ray dependencies (static): libbluray 1.5.0, libudfread 1.2.0"
     if [[ "$LICENSE_FLAVOR" == gpl ]]; then
