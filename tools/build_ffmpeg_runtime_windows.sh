@@ -152,7 +152,7 @@ is_system_dll() {
   # 语义改为“是否允许直接依赖”：黑名单命中则拒绝，其余放行
   local dependency_upper="$1" pattern
   for pattern in "${RUNTIME_DLL_DENYLIST[@]}"; do
-    [[ "$dependency_upper" ==$pattern ]] && return 1
+    [[ "$dependency_upper" == $pattern ]] && return 1
   done
   return 0
 }
