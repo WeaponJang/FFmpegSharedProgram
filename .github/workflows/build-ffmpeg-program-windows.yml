@@ -1,0 +1,145 @@
+name: FFmpeg Program Windows win64 (9.0.2 GPL)
+
+# 打包约定（两个 artifact 保持一致，避免 zip 嵌套）：
+# - 构建脚本只暂存目录：package/（shared 程序）、static-package/（static 程序），
+#   不生成 .zip
+# - 每个 artifact 以 upload-artifact 上传"目录"，下载时由 GitHub 打成恰好一层 zip
+# - 不要把 .zip 文件作为 upload-artifact 的 path，否则下载后是 zip 套 zip
+
+on:
+  workflow_dispatch:
+
+env:
+  FFMPEG_VERSION: "9.0.2"
+  LICENSE_FLAVOR: "gpl"
+  WORK_ROOT_DIR: ffmpeg-runtime-build
+  # 两个分支共用同一保留期，保证产物模式一致。
+  ARTIFACT_RETENTION_DAYS: "28"
+  # 工具链口径：MSYS2 子系统固定 UCRT64，与构建脚本
+  # build_ffmpeg_runtime_windows.sh 的 UCRT64 说明保持一致。
+  # 产物依赖 UCRT（Windows 10+），不是 msvcrt/Win7。
+  MSYS2_MSYSTEM: UCRT64
+  # pkgconf 对齐：脚本与子脚本统一用 pkgconf（UCRT64 自带），
+  # 避免落到 msys 的 pkg-config 造成 .pc 前缀串台。
+  PKG_CONFIG_BIN: pkgconf
+
+jobs:
+  build-win64-runtime:
+    name: Build FFmpeg Runtime [win64]
+    runs-on: windows-latest
+
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Point pacman at the canonical MSYS2 repo
+        run: |
+          # mirror.msys2.org 重定向器可能长时间无响应（曾使 pacman 数据库同步挂起）。
+          # runner 镜像预装 MSYS2 于 C:\msys64；在 setup-msys2 复用它之前，
+          # 将 mirrorlist 改指源站 repo.msys2.org（路径结构与重定向器一致）。
+          # 注意：这里改写的 mirrorlist 会被后续 setup-msys2 复用；因此下面
+          # setup-msys2 必须用 update:false，避免它再触发一次全量 -Syuu，
+          # 与本次改写产生重复/竞态同步（旧写法 update:true 会二次同步）。
+          $dir = 'C:\msys64\etc\pacman.d'
+          if (-not (Test-Path $dir)) { Write-Error "MSYS2 not found at $dir"; exit 1 }
+          Get-ChildItem "$dir\mirrorlist*" | ForEach-Object {
+            (Get-Content $_.FullName) -replace 'https://mirror\.msys2\.org/', 'https://repo.msys2.org/' |
+              Set-Content $_.FullName
+            Write-Host "rewritten $($_.Name)"
+          }
+
+      - name: Setup MSYS2
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: ${{ env.MSYS2_MSYSTEM }}
+          release: false
+          # update:false —— mirrorlist 已在上一手动步骤改指 repo.msys2.org，
+          # 这里只按 install 列表做一次同步安装，不再额外全量升级，
+          # 从而避免与手动改写产生重复/竞态的数据库同步。
+          update: false
+          install: >-
+            diffutils
+            git
+            make
+            patch
+            perl
+            unzip
+            zip
+            mingw-w64-ucrt-x86_64-binutils
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-nasm
+            mingw-w64-ucrt-x86_64-meson
+            mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-pkgconf
+
+      - name: Build runtimes
+        id: build
+        shell: msys2 {0}
+        run: |
+          chmod +x tools/build_ffmpeg_runtime_windows.sh
+          WORK_ROOT_UNIX="$(cygpath -u "$RUNNER_TEMP/$WORK_ROOT_DIR")"
+          tools/build_ffmpeg_runtime_windows.sh \
+            "$FFMPEG_VERSION" \
+            "$LICENSE_FLAVOR" \
+            "$WORK_ROOT_UNIX"
+
+      - name: Smoke test shared package
+        shell: msys2 {0}
+        run: |
+          ROOT="$(cygpath -u "$RUNNER_TEMP/$WORK_ROOT_DIR")"
+          PACKAGE="$ROOT/package"
+          set -euo pipefail
+          test -f "$PACKAGE/ffmpeg.exe"
+          test -f "$PACKAGE/ffprobe.exe"
+          test -f "$PACKAGE/manifest.txt"
+          # exe 与 DLL 同目录，直接运行即可验证加载器能解析全部依赖。
+          "$PACKAGE/ffmpeg.exe" -version
+          "$PACKAGE/ffprobe.exe" -version
+
+      - name: Smoke test static package
+        shell: msys2 {0}
+        run: |
+          ROOT="$(cygpath -u "$RUNNER_TEMP/$WORK_ROOT_DIR")"
+          PACKAGE="$ROOT/static-package"
+          set -euo pipefail
+          test -f "$PACKAGE/ffmpeg.exe"
+          test -f "$PACKAGE/ffprobe.exe"
+          test -f "$PACKAGE/manifest.txt"
+          "$PACKAGE/ffmpeg.exe" -version
+          "$PACKAGE/ffprobe.exe" -version
+
+      - name: Upload shared artifact
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          # 上传暂存目录本身；下载得到 package 内文件的单层 zip。
+          name: ffmpeg-runtime-win64-${{ env.LICENSE_FLAVOR }}-shared-${{ env.FFMPEG_VERSION }}
+          path: ${{ runner.temp }}/ffmpeg-runtime-build/package
+          if-no-files-found: error
+          retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
+
+      - name: Upload static artifact
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          # 与 shared 分支相同：上传目录，不生成也不上传 zip 文件。
+          # 内容：ffmpeg.exe / ffprobe.exe / manifest.txt。
+          name: ffmpeg-runtime-win64-${{ env.LICENSE_FLAVOR }}-static-${{ env.FFMPEG_VERSION }}
+          path: ${{ runner.temp }}/ffmpeg-runtime-build/static-package
+          if-no-files-found: error
+          retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
+
+      - name: Check hardware codecs
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        continue-on-error: true
+        shell: msys2 {0}
+        run: |
+          # 仅作诊断，不上传：硬件编解码能力取决于 runner GPU，不属于最终程序。
+          ROOT="$(cygpath -u "$RUNNER_TEMP/$WORK_ROOT_DIR")"
+          PACKAGE="$ROOT/package"
+          CHECK="$(cygpath -u "$RUNNER_TEMP/hardware-check")"
+          mkdir -p "$CHECK"
+          gcc -O2 -Wall -Wextra -Wno-sign-compare -I"$ROOT/install/include" tools/verify_hardware.c \
+            -L"$ROOT/install/lib" -lavcodec -lavutil -lm -o "$CHECK/verify_hardware.exe"
+          PATH="$PACKAGE:$PATH" "$CHECK/verify_hardware.exe"
+
