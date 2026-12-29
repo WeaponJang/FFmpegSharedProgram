@@ -481,8 +481,7 @@ CONFIGURE_FLAGS=(
   --enable-libbluray
   --enable-filter=ass,subtitles
   --disable-ffplay
-  # 放开原生网络协议（http/rtsp/rtp 等）与原生设备（dshow/gdigrab 等）。
-  # 注意：https/tls 需要外部 TLS 库（openssl/gnutls/mbedtls），未引入前不可用。
+  --disable-vfwcap
   --enable-d3d11va
   --enable-dxva2
   "--extra-ldflags=${STATIC_RUNTIME_FLAGS[*]}"
@@ -642,5 +641,3 @@ write_manifest "$STATIC_PACKAGE_ROOT/manifest.txt" "static (self-contained CLI)"
 echo "Shared package staged at: $RUNTIME_ROOT"
 echo "Static package staged at: $STATIC_PACKAGE_ROOT"
 echo "Static SDK staged at: $STATIC_SDK_ROOT"
-# 注：部分内容可能由AI生成
-# 注：部分内容可能由AI生成
